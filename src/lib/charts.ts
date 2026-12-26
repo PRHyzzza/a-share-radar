@@ -1,5 +1,5 @@
 // SVG string builders. Output is rendered with dangerouslySetInnerHTML and is
-// derived only from our own numeric data and fixed labels.
+// may include dynamic display names from the industry catalog.
 import {groups, indices} from '../shared/rotation.ts';
 import type {IndexStats, RotationRow, Snapshot} from '../shared/types.ts';
 
@@ -18,11 +18,13 @@ export const colors: ChartColors[] = [
 ];
 
 const fonts = 'Segoe UI, Microsoft YaHei UI, PingFang SC, sans-serif';
+const escapeXml = (s: string | number) => String(s).replaceAll('&', '&amp;').replaceAll('<', '&lt;')
+  .replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&apos;');
 
 export const text = (x: number, y: number, s: string | number, size = 12, color = '#8390a3',
   weight = 400, anchor = 'middle', attrs = '') =>
   '<text x="' + x + '" y="' + y + '" font-size="' + size + '" text-anchor="' + anchor +
-  '" font-weight="' + weight + '" fill="' + color + '" ' + attrs + '>' + s + '</text>';
+  '" font-weight="' + weight + '" fill="' + color + '" ' + attrs + '>' + escapeXml(s) + '</text>';
 
 export const line = (x1: number, y1: number, x2: number, y2: number, c: string, w = 1, attrs = '') =>
   '<line x1="' + x1 + '" y1="' + y1 + '" x2="' + x2 + '" y2="' + y2 + '" stroke="' + c +
@@ -105,10 +107,9 @@ function place(p: {x: number; y: number; r: number}, width: number, height: numb
 export interface PlotOptions {
   trace?: boolean;
   filter?: number | null;
-  focus?: string | null;
 }
 
-export function plot(snap: Snapshot, w: number, h: number, {trace = true, filter = null, focus = null}: PlotOptions = {}) {
+export function plot(snap: Snapshot, w: number, h: number, {trace = true, filter = null}: PlotOptions = {}) {
   const small = w < 600, slim = w < 420;
   const left = slim ? 40 : small ? 53 : 64, right = w - (small ? 8 : 15), top = 7, bottom = h - (small ? 43 : 52);
   const cx = (left + right) / 2, cy = (top + bottom) / 2, rw = right - cx, rh = bottom - cy;
@@ -153,10 +154,7 @@ export function plot(snap: Snapshot, w: number, h: number, {trace = true, filter
     const dim = filter !== null && filter !== item.q;
     boxes.push([x - r - 1, y - r - 1, x + r + 1, y + r + 1]);
     if (prominent) {
-      const match = focus === item.code;
-      const cls = focus ? (match ? ' lit' : ' faded') : '';
-      const op = match ? 1 : (dim ? .09 : .96);
-      paths += '<g class="trajectory' + cls + '" data-code="' + item.code + '" opacity="' + op + '">' + arrow(prev, p, color, r, small) + '</g>';
+      paths += '<g class="trajectory" data-code="' + escapeXml(item.code) + '" opacity="' + (dim ? .09 : .96) + '">' + arrow(prev, p, color, r, small) + '</g>';
       boxes.push([prev.x - 4, prev.y - 4, prev.x + 4, prev.y + 4]);
       segments.push([prev, p]);
     }
@@ -164,23 +162,26 @@ export function plot(snap: Snapshot, w: number, h: number, {trace = true, filter
   const hints: Record<string, number> = {白酒: 0, 食品饮料: 0, 地产: 2, 军工: 1, 传媒: 2, 旅游: 0, 煤炭: 2, 医药: 0, 家电: 1, 银行: 1, 券商: 2, 电池: 2, 新能源汽车: 3, 人工智能: 0, 通信: 0};
   // Serve the crowded points first, giving movers priority.
   const crowd = (p: XY) => positions.reduce((sum, b) => sum + (Math.hypot(p.x - b.x, p.y - b.y) < 60 ? 1 : 0), 0);
-  positions.sort((a, b) => Number(b.prominent) - Number(a.prominent) || crowd(b) - crowd(a));
+  const density = new Map(positions.map(p => [p, crowd(p)]));
+  positions.sort((a, b) => Number(b.prominent) - Number(a.prominent) || density.get(b)! - density.get(a)!);
+  let labelsLeft = small ? 21 : Math.max(24, Math.floor(w * h / 11500));
   for (const p of positions) {
     const {item, x, y, r, prominent} = p, color = colors[item.q].dot;
     const size = slim ? (prominent ? 12 : 10.5) : small ? (prominent ? 13 : 11.5) : prominent ? 15 : 13.5;
     const width = size * item.name.length + 5;
-    const pos = place(p, width, size + 3, [left + 2, top + 3, right - 2, bottom - 4], boxes, segments, hints[item.name]);
-    const match = focus === item.code;
-    const cls = focus ? (match ? ' lit' : ' faded') : '';
-    const op = match ? 1 : (filter !== null && item.q !== filter ? .12 : 1);
-    const attrs = ' data-code="' + item.code + '" opacity="' + op + '"';
-    dots += '<g class="sector' + cls + '" role="button" tabindex="0" aria-label="' + item.name + '，' + groups[item.q] + '"' + attrs + '>' +
+    const dim = filter !== null && item.q !== filter;
+    const attrs = ' data-code="' + escapeXml(item.code) + '" opacity="' + (dim ? .12 : 1) + '"';
+    dots += '<g class="sector" role="button" tabindex="0" aria-label="' + escapeXml(item.name) + '，' + groups[item.q] + '"' + attrs + '>' +
       circle(x, y, Math.max(r + 5, 10), color, 'class="ring" opacity="0" pointer-events="none"') +
       circle(x, y, r, color, 'stroke="white" stroke-width="' + (prominent ? 1.9 : 1.45) + '"') +
       '</g>';
+    if (positions.length > 24 && dim && !prominent) continue;
+    if (labelsLeft-- <= 0) continue;
+    const pos = place(p, width, size + 3, [left + 2, top + 3, right - 2, bottom - 4], boxes, segments,
+      Object.hasOwn(hints, item.name) ? hints[item.name] : undefined);
     const ax = Math.max(pos.box[0], Math.min(x, pos.box[2])), ay = Math.max(pos.box[1], Math.min(y, pos.box[3]));
     const d = Math.hypot(ax - x, ay - y);
-    labels += '<g class="sector' + cls + '"' + attrs + '>' +
+    labels += '<g class="sector"' + attrs + '>' +
       (d > r + 9 ? line(x + (ax - x) * (r + 2) / d, y + (ay - y) * (r + 2) / d, ax, ay, '#9ba9ba', .85) : '') +
       text(pos.x, pos.y + size * .34, item.name, size, prominent ? '#182436' : '#394960', prominent ? 650 : 450,
         'middle', 'paint-order="stroke" stroke="' + colors[item.q].area + '" stroke-width="2.2" stroke-linejoin="round"') + '</g>';
@@ -192,12 +193,13 @@ export function plot(snap: Snapshot, w: number, h: number, {trace = true, filter
 
 export function spark(stats: IndexStats, id: string, w = 150, h = 56) {
   const {trend, average} = stats;
-  const values = [...trend, ...average.filter((n): n is number => n !== null)];
+  const values = [...trend, ...average].filter((n): n is number => n !== null);
   const lo = Math.min(...values), hi = Math.max(...values);
-  const color = stats.bias !== null ? (stats.bias >= 0 ? '#e65349' : '#169b79') : (stats.change >= 0 ? '#e65349' : '#169b79');
+  const sign = stats.bias ?? stats.change;
+  const color = sign == null ? '#8696ab' : sign >= 0 ? '#e65349' : '#169b79';
   const x = (i: number) => 2 + (w - 7) * i / (trend.length - 1), y = (v: number) => hi === lo ? h / 2 : h - 5 - (h - 11) * (v - lo) / (hi - lo);
   const path = (arr: (number | null)[]) => arr.map((v, i) => v === null ? '' : (i === 0 || arr[i - 1] === null ? 'M' : 'L') + x(i).toFixed(2) + ' ' + y(v).toFixed(2)).join('');
-  const area = path(trend) + ' L' + (w - 5) + ' ' + h + ' L2 ' + h + 'Z';
+  const area = trend.includes(null) ? '' : path(trend) + ' L' + (w - 5) + ' ' + h + ' L2 ' + h + 'Z';
   const gradient = '<defs><linearGradient id="' + id + '" x1="0" x2="0" y1="0" y2="1"><stop stop-color="' + color + '" stop-opacity=".14"/><stop offset="1" stop-color="' + color + '" stop-opacity="0"/></linearGradient></defs>';
   return svg(w, h, gradient + '<path d="' + area + '" fill="url(#' + id + ')"/><path d="' + path(average) + '" stroke="#a2aebd" stroke-width="1.25" stroke-dasharray="4 3" fill="none"/>' +
     '<path d="' + path(trend) + '" stroke="' + color + '" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" fill="none"/>' +

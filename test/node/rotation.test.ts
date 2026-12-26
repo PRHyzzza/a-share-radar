@@ -46,7 +46,7 @@ test('Four index tiles, MA60 and missing history', () => {
   const expected = [[3639.59, 1.08, -2.2], [10768.18, 1.59, -8.7], [2335.84, 1.51, -14.6], [1366.16, 2.84, -1.1]];
   Object.keys(R.indices).slice(1).forEach((c, i) => {
     const k = R.indexStats(data.prices[c], t)!;
-    almost(k.close, expected[i][0]); almost(k.change, expected[i][1]); almost(k.bias!, expected[i][2]);
+    almost(k.close, expected[i][0]); almost(k.change!, expected[i][1]); almost(k.bias!, expected[i][2]);
     assert.equal(k.average.length, 40);
     assert.equal(R.indexStats(data.prices[c], 58)!.bias, null);
   });

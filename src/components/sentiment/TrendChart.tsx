@@ -8,12 +8,18 @@ interface Props {
   selected: number;
   historyNote: string;
   pending: boolean;
+  missing?: string[];
   onSelect: (index: number) => void;
   onMode: (mode: TrendMode) => void;
   onLoadHistory: () => void;
 }
 
-export function TrendChart({days, mode, selected, historyNote, pending, onSelect, onMode, onLoadHistory}: Props) {
+interface Slot {
+  date: string;
+  day?: TrendDay;
+}
+
+export function TrendChart({days, mode, selected, historyNote, pending, missing = [], onSelect, onMode, onLoadHistory}: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
 
@@ -27,11 +33,21 @@ export function TrendChart({days, mode, selected, historyNote, pending, onSelect
     return () => observer.disconnect();
   }, []);
 
+  // Missing trading sessions keep a slot in the timeline so a line is never drawn
+  // across the gap between the sessions before and after it.
+  const slots = useMemo<Slot[]>(() => {
+    const byDate = new Map<string, TrendDay | undefined>();
+    for (const d of days) byDate.set(d.date, d);
+    for (const date of missing) if (!byDate.has(date)) byDate.set(date, undefined);
+    return [...byDate.keys()].sort().map(date => ({date, day: byDate.get(date)}));
+  }, [days, missing]);
+
   const chart = useMemo(() => {
-    if (!days.length) return {w: 260, shapes: '', path: ''};
+    if (!slots.length) return {w: 260, shapes: '', path: ''};
     const rate = mode === 'rate', w = Math.max(260, width);
-    const step = (w - 40) / days.length;
-    const scale = rate ? 1 : Math.max(4, Math.ceil(Math.max(...days.map(d => Math.max(d.opened, d.sealed))) / 20) * 20);
+    const step = (w - 40) / slots.length;
+    const peak = Math.max(0, ...days.map(d => Math.max(d.opened, d.sealed)));
+    const scale = rate ? 1 : Math.max(4, Math.ceil(peak / 20) * 20);
     const x = (i: number) => 36 + step * (i + .5), y = (v: number) => 174 - v / scale * 154;
     let shapes = '', path = '';
     for (let i = 0; i <= 4; i++) {
@@ -40,14 +56,17 @@ export function TrendChart({days, mode, selected, historyNote, pending, onSelect
         '" text-anchor="end">' + (rate ? i * 25 + '%' : v) + '</text>';
     }
     let lastLabel = -Infinity;
-    days.forEach((d, i) => {
-      if ((x(i) - lastLabel >= 43 && x(days.length - 1) - x(i) >= 43) || i === days.length - 1) {
-        shapes += '<text x="' + x(i) + '" y="196" text-anchor="middle">' + d.date.slice(5).replace('-', '/') + '</text>';
+    slots.forEach((slot, i) => {
+      if ((x(i) - lastLabel >= 43 && x(slots.length - 1) - x(i) >= 43) || i === slots.length - 1) {
+        shapes += '<text x="' + x(i) + '" y="196" text-anchor="middle">' + slot.date.slice(5).replace('-', '/') + '</text>';
         lastLabel = x(i);
       }
+      const d = slot.day;
+      if (!d) return;
       if (rate) {
         if (d.sealRate == null) return;
-        path += (days[i - 1]?.sealRate != null ? 'L' : 'M') + x(i) + ' ' + y(d.sealRate);
+        const previous = slots[i - 1]?.day;
+        path += (previous && previous.sealRate != null ? 'L' : 'M') + x(i) + ' ' + y(d.sealRate);
         shapes += '<circle cx="' + x(i) + '" cy="' + y(d.sealRate) + '" r="3.5" fill="#386dee"/>';
       } else {
         const size = Math.min(18, step * .32);
@@ -58,9 +77,11 @@ export function TrendChart({days, mode, selected, historyNote, pending, onSelect
       }
     });
     return {w, shapes, path};
-  }, [days, mode, width]);
+  }, [slots, days, mode, width]);
 
   const active = days.length ? days[Math.min(selected, days.length - 1)] : undefined;
+  const activeDate = active?.date;
+  const dayIndex = useMemo(() => new Map(days.map((d, i) => [d.date, i])), [days]);
   return (
     <>
       <section className="card">
@@ -89,18 +110,25 @@ export function TrendChart({days, mode, selected, historyNote, pending, onSelect
               <svg viewBox={'0 0 ' + chart.w + ' 204'} fontSize="11" fill="#76869c" aria-hidden="true"
                 dangerouslySetInnerHTML={{__html: chart.shapes + (chart.path ? '<path d="' + chart.path + '" stroke="#386dee" stroke-width="2.4" fill="none"/>' : '')}} />
               <div className="trendHits">
-                {days.map((d, i) => (
-                  <button key={d.date} className={i === selected ? 'selected' : ''}
-                    aria-label={d.date + ' 涨停 ' + d.sealed + ' 炸板 ' + d.opened + ' 封板率 ' + pct(d.sealRate)}
-                    onFocus={() => onSelect(i)} onPointerEnter={() => onSelect(i)} onClick={() => onSelect(i)} />
-                ))}
+                {slots.map(slot => {
+                  const i = dayIndex.get(slot.date);
+                  return i === undefined
+                    ? <span key={slot.date} aria-hidden="true" style={{flex: 1, minWidth: 0}} />
+                    : (
+                      <button key={slot.date} className={slot.date === activeDate ? 'selected' : ''}
+                        aria-label={slot.day!.date + ' 涨停 ' + slot.day!.sealed + ' 炸板 ' + slot.day!.opened + ' 封板率 ' + pct(slot.day!.sealRate)}
+                        onFocus={() => onSelect(i)} onPointerEnter={() => onSelect(i)} onClick={() => onSelect(i)} />
+                    );
+                })}
               </div>
             </>
           )}
         </div>
-        <div id="historyPrompt" hidden={days.length > 0}>
+        <div id="historyPrompt" hidden={days.length > 0 && missing.length === 0}>
           <p id="historyNote">{historyNote}</p>
-          <button id="loadHistory" disabled={pending} onClick={onLoadHistory}>加载历史数据</button>
+          <button id="loadHistory" disabled={pending} onClick={onLoadHistory}>
+            {missing.length ? '重试补取缺失交易日' : '加载历史数据'}
+          </button>
         </div>
       </section>
     </>

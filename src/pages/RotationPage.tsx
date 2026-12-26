@@ -2,7 +2,8 @@ import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import type {ChangeEvent} from 'react';
 import * as Rotation from '../shared/rotation.ts';
 import {createDemo} from '../shared/demo.ts';
-import type {MarketData, RawSeries, SortKey, SourceKey, Span} from '../shared/types.ts';
+import type {MarketData, SortKey, SourceKey, Span} from '../shared/types.ts';
+import {IndustryMembers} from '../components/rotation/IndustryMembers.tsx';
 import {TopBar} from '../components/TopBar.tsx';
 import {Icon} from '../components/Icon.tsx';
 import {Modal} from '../components/Modal.tsx';
@@ -16,9 +17,10 @@ import {codeText, previousLabel, sourceLabels} from '../lib/format.ts';
 import {visibleRows} from '../lib/rows.ts';
 import {downloadDemoCsv, downloadDetailCsv, exportPng} from '../lib/export.ts';
 
-const cacheKey = 'jianwei.local.daily.1';
+const cacheKey = 'jianwei.local.daily.2';
+const poolKey = (key: SourceKey) => cacheKey + (key === 'industry' ? '.industry' : '.etf');
 const spans: Span[] = [5, 10, 20];
-const cachedSources: SourceKey[] = ['csv', 'fuyao', 'tencent'];
+const cachedSources: SourceKey[] = ['csv', 'fuyao', 'tencent', 'industry'];
 
 type ModalState = null | {kind: 'help'} | {kind: 'detail'; code: string} | {kind: 'source'};
 
@@ -27,25 +29,40 @@ interface StoredCache {
   key: SourceKey;
 }
 
-function loadInitial(): {data: MarketData; source: SourceKey} {
+function readCache(pool?: SourceKey): StoredCache | null {
   try {
-    const stored = JSON.parse(localStorage.getItem(cacheKey) ?? 'null') as StoredCache | null;
+    const active = pool ?? (localStorage.getItem(cacheKey) as SourceKey | null) ?? 'fuyao';
+    if (!active || !cachedSources.includes(active)) return null;
+    const raw = localStorage.getItem(poolKey(active));
+    const legacy = !raw && active !== 'industry' ? localStorage.getItem('jianwei.local.daily.1') : null;
+    const stored = JSON.parse(raw ?? legacy ?? 'null') as StoredCache | null;
     if (stored && cachedSources.includes(stored.key)) {
-      const {dates, prices} = stored.data;
-      if (!dates.every(Rotation.validDate)) throw Error();
-      const history: RawSeries = {};
-      for (const c of Rotation.symbols) if (prices[c])
-        history[c] = Object.fromEntries(dates.map((date, i) => [date, prices[c][i]]));
-      return {data: Rotation.align(history), source: stored.key};
+      const {dates, prices, sectorNames} = stored.data;
+      if (poolKey(stored.key) !== poolKey(active) || !!sectorNames !== (stored.key === 'industry')) return null;
+      if (!Array.isArray(dates) || dates.length < 41 || dates.length > 500 ||
+          !dates.every((d, i) => Rotation.validDate(d) && (!i || d > dates[i-1]))) return null;
+      if (sectorNames && Object.entries(sectorNames).some(([c,n]) => !/^ti\d{6}$/.test(c) || typeof n !== 'string')) return null;
+      if (!prices[Rotation.baseCode] || !Object.keys(sectorNames ?? Rotation.sectors).some(c => prices[c])) return null;
+      if (!Object.values(prices).every(p => Array.isArray(p) && p.length === dates.length &&
+          p.every(v => v === null || (Number.isFinite(v) && v > 0)))) return null;
+      if (legacy) stored.data.calendarVerified = false;
+      return stored;
     }
   } catch { /* ignore a broken or unavailable cache */ }
-  return {data: createDemo(), source: 'demo'};
+  return null;
+}
+
+function loadInitial(): {data: MarketData; source: SourceKey} {
+  const cached = readCache();
+  return cached ? {data: cached.data, source: cached.key} : {data: createDemo(), source: 'demo'};
 }
 
 export function RotationPage() {
   const initial = useMemo(loadInitial, []);
   const [data, setData] = useState<MarketData>(initial.data);
   const [source, setSource] = useState<SourceKey>(initial.source);
+  const [cached, setCached] = useState(initial.source !== 'demo');
+  const hasEtfCache = useMemo(() => source === 'demo' && !!readCache('fuyao'), [source]);
   const [t, setT] = useState(initial.data.dates.length - 1);
   const [span, setSpan] = useState<Span>(5);
   const [base, setBase] = useState(Rotation.baseCode);
@@ -75,7 +92,8 @@ export function RotationPage() {
   const title = table ? '行业明细' : '行业轮动象限图';
   const note = source === 'demo'
     ? '示例数据 · 点位据参考图近似复原，历史轨迹与指数曲线为模拟'
-    : sourceLabels[source] + ' · 数据截至 ' + snap.date + ' · 按共同交易日计算';
+    : sourceLabels[source] + ' · 数据截至 ' + data.dates.at(-1) +
+      (data.calendarVerified ? ' · 同花顺交易日历' : ' · 按沪深300日期对齐，交易日历未核验');
 
   const notify = useCallback((msg: string) => {
     clearTimeout(toastTimer.current);
@@ -100,17 +118,21 @@ export function RotationPage() {
   // A new snapshot or view invalidates any highlighted industry.
   useEffect(() => { setFocusCode(null); }, [snap, table]);
 
-  function switchView(asTable: boolean, changes = false) {
+  function switchView(asTable: boolean, changes?: boolean) {
     setTable(asTable);
-    setMovedOnly(changes);
-    setFilter(null);
-    setQuery('');
-    setSort(changes ? 'distance' : 'x');
-    setDescending(true);
+    if (changes != null) {
+      setMovedOnly(changes);
+      setFilter(null);
+      setQuery('');
+      setSort(changes ? 'distance' : 'x');
+      setDescending(true);
+    }
     window.scrollTo({top: 0, behavior: 'instant'});
   }
 
-  function setMarket(next: MarketData, key: SourceKey) {
+  function setMarket(next: MarketData, key: SourceKey, fromCache = false) {
+    setCached(fromCache);
+    try { localStorage.setItem(cacheKey, key); } catch { /* optional */ }
     setData(next);
     setSource(key);
     setT(next.dates.length - 1);
@@ -129,7 +151,7 @@ export function RotationPage() {
   function applyMarket(next: MarketData, key: SourceKey) {
     setMarket(next, key);
     let saved = true;
-    try { localStorage.setItem(cacheKey, JSON.stringify({data: next, key})); } catch { saved = false; }
+    try { localStorage.setItem(poolKey(key), JSON.stringify({data: next, key})); } catch { saved = false; }
     notify('已载入 ' + next.dates.length + ' 个交易日' + (saved ? '' : '，当前浏览器无法保存缓存'));
   }
 
@@ -139,7 +161,7 @@ export function RotationPage() {
     setBusy(true);
     try {
       const response = await fetch('/api/' + key, {
-        method: 'POST', headers: {'X-Market-Action': 'sync'}, signal: AbortSignal.timeout(30000)
+        method: 'POST', headers: {'X-Market-Action': 'sync'}, signal: AbortSignal.timeout(key === 'industry' ? 75000 : 45000)
       });
       const payload = await response.json();
       if (!response.ok) { report(payload.error || '日线同步失败，当前行情未变。'); return; }
@@ -154,7 +176,6 @@ export function RotationPage() {
 
   function pickSource(key: SourceKey) {
     if (key === 'demo') {
-      try { localStorage.removeItem(cacheKey); } catch { /* ignore */ }
       setBase(Rotation.baseCode);
       setSpan(5);
       setTrace(true);
@@ -164,6 +185,20 @@ export function RotationPage() {
     } else {
       sync(key);
     }
+  }
+
+  function showSources() {
+    setFeedback('');
+    setModal({kind: 'source'});
+  }
+
+  function pickPool(industry: boolean) {
+    if (busyRef.current) return;
+    if (industry === !!data.sectorNames) return;
+    const stored = readCache(industry ? 'industry' : 'fuyao');
+    if (stored) setMarket(stored.data, stored.key, true);
+    else if (industry) void sync('industry');
+    else showSources();
   }
 
   async function onFile(e: ChangeEvent<HTMLInputElement>) {
@@ -205,14 +240,14 @@ export function RotationPage() {
     <>
       <TopBar feedName={sourceLabels[source]} live={source !== 'demo'}
         onHelp={() => setModal({kind: 'help'})}
-        onSource={() => { setFeedback(''); setModal({kind: 'source'}); }}>
+        onSource={showSources}>
         <button id="navChart" className={!table ? 'active' : ''} onClick={() => switchView(false)}><Icon name="grid"/>行业轮动</button>
         <button id="navRows" className={table ? 'active' : ''} onClick={() => switchView(true)}><Icon name="list"/>行业明细</button>
         <a href="./sentiment.html"><Icon name="activity"/>市场情绪</a>
       </TopBar>
       <main className="wrap">
         <section className="headline">
-          <div className="title"><h1 id="title">{title}</h1><span id="total">{snap.rows.length} 个行业 ETF</span></div>
+          <div className="title"><h1 id="title">{title}</h1><span id="total">{snap.rows.length} 个{data.sectorNames ? '行业指数' : '行业 ETF'}</span></div>
           <div className="buttons">
             <div className="dates">
               <button id="previous" aria-label="上一交易日" disabled={t <= Rotation.historySize} onClick={() => setT(v => v - 1)}><Icon name="left"/></button>
@@ -229,6 +264,28 @@ export function RotationPage() {
             </button>
           </div>
         </section>
+        <div className="universe">
+          <div className="segments" aria-label="观察池">
+            <button className={!data.sectorNames ? 'active' : ''} aria-pressed={!data.sectorNames}
+              disabled={busy} onClick={() => data.sectorNames ? pickPool(false) : showSources()}>行业 ETF</button>
+            <button className={data.sectorNames ? 'active' : ''} aria-pressed={!!data.sectorNames}
+              disabled={busy} onClick={() => pickPool(true)}>同花顺行业指数</button>
+          </div>
+          <span role="status">{busy ? '正在同步日线…' : (cached ? '本地缓存 · ' : '') + sourceLabels[source] + ' · ' + data.dates.at(-1)}</span>
+          {source !== 'demo' && source !== 'csv' && <button className="inline" disabled={busy}
+            onClick={() => void sync(source)}>刷新日线</button>}
+          {hasEtfCache && <button className="inline" disabled={busy} onClick={() => {
+            const previous = readCache('fuyao');
+            if (previous) setMarket(previous.data, previous.key, true);
+          }}>恢复 ETF 缓存</button>}
+        </div>
+        {data.calendarVerified === false && <p className="data-warning">交易日历未核验，按本地沪深300日期计算。建议重新同步核对日期。</p>}
+        {data.expectedDate && data.expectedDate > data.dates.at(-1)! && <p className="data-warning">
+          {data.expectedDate} 日线尚未就绪，当前显示最近可用收盘日。</p>}
+        {snap.missing.length > 0 && <details className="data-warning">
+          <summary>{snap.missing.length} 个行业因标的或基准缺价未参与比较，查看日期</summary>
+          {snap.missing.map(m => <div key={m.code}>{m.name} · {codeText(m.code)} · {m.dates.join('、')}</div>)}
+        </details>}
         <div id="dashboard" className={table ? 'dashboard rows' : 'dashboard'}>
           <section className="card main-card" id="plotCard" aria-label="行业相对强弱与动量">
             <div className="controls">
@@ -238,7 +295,7 @@ export function RotationPage() {
                   {benchmarks.map(code => <option key={code} value={code}>{Rotation.indices[code]}</option>)}
                 </select>
               </label>
-              <div className="segments" aria-label="对比周期" id="spans">
+              <div className="segments" aria-label="对比周期" id="spans" title="仅改变比较日。横轴固定 20 日，纵轴固定 5 日。">
                 {spans.map(v => (
                   <button key={v} data-span={v} className={v === span ? 'active' : ''} aria-pressed={v === span}
                     onClick={() => setSpan(v)}>{Rotation.periods[v]}</button>
@@ -284,7 +341,7 @@ export function RotationPage() {
           </section>
           {!table && (
             <TrackingPanel snap={snap} span={span} focusCode={focusCode} onHoverCode={setFocusCode}
-              onSelect={openDetail} onShowAll={() => switchView(true, snap.movers.length > 0)}
+              onSelect={openDetail} onShowAll={changes => switchView(true, changes)}
               onHelp={() => setModal({kind: 'help'})}/>
           )}
         </div>
@@ -298,7 +355,12 @@ export function RotationPage() {
       <Modal open={modal !== null} title={modalTitle} onClose={() => setModal(null)}>
         {modal?.kind === 'help' && <HelpContent/>}
         {modal?.kind === 'detail' && detail && (
-          <DetailContent row={detail} snap={snap} data={data} base={base} source={source} t={t} span={span}/>
+          <>
+            <DetailContent row={detail} snap={snap} data={data} base={base} source={source} t={t} span={span}/>
+            {data.sectorNames && (t === data.dates.length - 1
+              ? <IndustryMembers key={detail.code} code={detail.code} closeDate={snap.date}/>
+              : <p className="note">历史回看不展示当前成分股，以免混入今天的成分关系。</p>)}
+          </>
         )}
         {modal?.kind === 'source' && (
           <SourceModalContent source={source} latestDate={data.dates.at(-1) ?? ''} busy={busy} feedback={feedback}

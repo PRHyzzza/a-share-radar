@@ -1,6 +1,8 @@
 // The calculation layer has no DOM or network dependencies.
 // It is shared by the browser app and the local Node.js server.
-import type {IndexStats, MarketData, Point, RawSeries, RotationRow, Snapshot} from './types.ts';
+import type {
+  IndexStats, MarketData, MissingSymbol, Point, RawSeries, RotationRow, Snapshot, TrailPoint, Trajectory
+} from './types.ts';
 
 export const sectors: Record<string, string> = {
   sh512690: '白酒', sh515170: '食品饮料', sz159766: '旅游', sh512480: '半导体',
@@ -31,32 +33,82 @@ export function validDate(day: string): boolean {
     new Date(day).toISOString().slice(0, 10) === day;
 }
 
-export function symbolFor(raw: string): string | undefined {
+const validPrice = (v: number | null | undefined): v is number =>
+  typeof v === 'number' && Number.isFinite(v) && v > 0;
+
+// Indices keep their built-in order; sector codes come from the dynamic pool
+// when one is provided, otherwise from the built-in `sectors` table.
+function recognizedCodes(sectorNames?: Record<string, string>): string[] {
+  const pool = sectorNames ?? sectors;
+  return [...new Set([...Object.keys(indices), ...Object.keys(pool)])];
+}
+
+function labelFor(code: string, pool: Record<string, string>): string {
+  return pool[code] ?? names[code] ?? code;
+}
+
+export function symbolFor(raw: string, sectorNames?: Record<string, string>): string | undefined {
   const key = raw.toLowerCase();
-  return symbols.find(k => k === key || k.slice(2) === key ||
-    k.slice(2) + '.' + k.slice(0, 2) === key);
+  return recognizedCodes(sectorNames).find(code => {
+    const lower = code.toLowerCase();
+    return lower === key || lower.slice(2) === key ||
+      lower.slice(2) + '.' + lower.slice(0, 2) === key;
+  });
 }
 
-// Each series is keyed by date. Require a common calendar so a missing quote
-// cannot silently turn a five-session comparison into a six-session one.
-export function align(series: RawSeries): MarketData {
+// The benchmark (CSI 300) defines the trading-day axis. A calendar, when
+// supplied, extends/replaces that axis inside the benchmark's own first/last
+// day; prices missing on any axis day become null instead of shortening the
+// axis for every other symbol. Only leading benchmark days before every
+// loaded industry has started are trimmed.
+export function align(series: RawSeries, calendar?: string[], sectorNames?: Record<string, string>): MarketData {
   if (!series[baseCode]) throw Error('缺少基准沪深300（000300）的日线。');
-  const codes = symbols.filter(code => Object.hasOwn(series, code));
-  if (!codes.some(c => sectors[c])) throw Error('需要至少一只行业 ETF 的日线。');
-  const dates = Object.keys(series[baseCode]).filter(day =>
-    codes.every(c => Object.hasOwn(series[c], day))).sort().slice(-500);
-  if (dates.length <= historySize) throw Error('各标的需要至少 41 个共同交易日，当前仅有 ' + dates.length + ' 个。');
-  if (!dates.every(validDate)) throw Error('日期无效，请使用 YYYY-MM-DD。');
-  const prices: Record<string, number[]> = {};
-  for (const c of codes) {
-    prices[c] = dates.map(d => series[c][d]);
-    if (!prices[c].every(n => Number.isFinite(n) && n > 0))
-      throw Error(names[c] + ' 有无效收盘价。');
+  const pool = sectorNames ?? sectors;
+  const codes = recognizedCodes(sectorNames).filter(code => Object.hasOwn(series, code));
+  const industryCodes = codes.filter(code => Object.hasOwn(pool, code));
+  if (!industryCodes.length) throw Error('需要至少一只行业 ETF 的日线。');
+
+  const rawBase = series[baseCode];
+  const baseDays = Object.keys(rawBase);
+  if (baseDays.some(day => !validDate(day))) throw Error('日期无效，请使用 YYYY-MM-DD。');
+  baseDays.sort();
+  let axis: string[];
+  if (!baseDays.length) {
+    axis = [];
+  } else if (calendar) {
+    if (!Array.isArray(calendar)) throw Error('日期无效，请使用 YYYY-MM-DD。');
+    const first = baseDays[0], last = baseDays[baseDays.length - 1];
+    axis = [...new Set(calendar.filter(day => typeof day === 'string' && day >= first && day <= last))];
+    if (axis.some(day => !validDate(day))) throw Error('日期无效，请使用 YYYY-MM-DD。');
+    axis.sort();
+  } else {
+    axis = baseDays;
   }
-  return {dates, prices};
+
+  let start: string | undefined;
+  for (const code of industryCodes) {
+    const firstDay = Object.keys(series[code]).filter(validDate).sort()[0];
+    if (firstDay && (start === undefined || firstDay < start)) start = firstDay;
+  }
+  const dates = (start === undefined ? [] : axis.filter(day => day >= start)).slice(-500);
+  if (dates.length <= historySize)
+    throw Error('基准沪深300需要至少 41 个交易日，当前仅有 ' + dates.length + ' 个。');
+
+  const prices: Record<string, (number | null)[]> = {};
+  for (const c of codes) {
+    const raw = series[c], label = labelFor(c, pool);
+    prices[c] = dates.map(day => {
+      const value: number | null | undefined = (raw as Record<string, number | null | undefined>)[day];
+      if (value == null) return null;
+      if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0)
+        throw Error(label + ' 有无效收盘价。');
+      return value;
+    });
+  }
+  return sectorNames ? {dates, prices, sectorNames} : {dates, prices};
 }
 
-export function fromCSV(text: string): MarketData {
+export function fromCSV(text: string, calendar?: string[], sectorNames?: Record<string, string>): MarketData {
   const split = (s: string) => s.split(',').map(v => v.trim().replace(/^"(.*)"$/, '$1').trim());
   const lines = text.trim().split(/\r?\n/);
   const headers = split(lines[0]).map(s => s.toLowerCase());
@@ -68,7 +120,7 @@ export function fromCSV(text: string): MarketData {
     if (!lines[i].trim()) continue;
     const fields = split(lines[i]);
     const [day, raw, value] = cols.map(col => fields[col] || '');
-    const code = symbolFor(raw);
+    const code = symbolFor(raw, sectorNames);
     const line = '第 ' + (i + 1) + ' 行';
     if (!code) throw Error(line + '的代码不在观察池中，请查看指标说明。');
     if (!validDate(day)) throw Error(line + '日期无效，应为 YYYY-MM-DD。');
@@ -78,39 +130,132 @@ export function fromCSV(text: string): MarketData {
     if (Object.hasOwn(series[code], day)) throw Error(line + '有重复的日期和代码。');
     series[code][day] = price;
   }
-  return align(series);
+  return align(series, calendar, sectorNames);
 }
 
 const clean = (v: number) => Math.abs(v) < 1e-9 ? 0 : v;
 
-export function point(asset: number[], bench: number[], t: number): Point {
-  const x = clean(100 * (asset[t] / asset[t - 20] / (bench[t] / bench[t - 20]) - 1));
-  const y = clean(100 * (asset[t] / asset[t - 5] - bench[t] / bench[t - 5]));
+export function point(asset: readonly number[], bench: readonly number[], t: number): Point;
+export function point(asset: readonly (number | null)[], bench: readonly (number | null)[], t: number): Point | null;
+export function point(asset: readonly (number | null)[], bench: readonly (number | null)[], t: number): Point | null {
+  const a20 = asset[t - 20], a5 = asset[t - 5], a0 = asset[t];
+  const b20 = bench[t - 20], b5 = bench[t - 5], b0 = bench[t];
+  if (!validPrice(a20) || !validPrice(a5) || !validPrice(a0) ||
+      !validPrice(b20) || !validPrice(b5) || !validPrice(b0)) return null;
+  const x = clean(100 * (a0 / a20 / (b0 / b20) - 1));
+  const y = clean(100 * (a0 / a5 - b0 / b5));
   return {x, y, q: quadrant(x, y)};
+}
+
+/** Build the daily trail up to and including `t`; never looks past `t`. */
+function buildTrail(asset: readonly (number | null)[] | undefined,
+  bench: readonly (number | null)[] | undefined, dates: string[], t: number): (TrailPoint | null)[] {
+  const points: (TrailPoint | null)[] = [];
+  const end = Math.min(t, dates.length - 1);
+  for (let i = 0; i <= end; i++) {
+    const p = asset && bench ? point(asset, bench, i) : null;
+    points.push(p ? {...p, date: dates[i]} : null);
+  }
+  return points;
+}
+
+function trailSummary(points: (TrailPoint | null)[], t: number): {entered: string | null; streak: number} {
+  const last = points[t] ?? null;
+  if (!last) return {entered: null, streak: 0};
+  let streak = 0, entered: string | null = null;
+  for (let i = t; i >= 0; i--) {
+    const p = points[i] ?? null;
+    if (!p || p.q !== last.q) break;
+    streak++;
+    entered = p.date;
+  }
+  return {entered, streak};
+}
+
+// A round trip is a completed return to the quadrant held on the comparison
+// day. A missing day is an unknown state: it breaks the excursion instead of
+// bridging across the gap.
+function intervalStats(points: (TrailPoint | null)[], from: number, to: number):
+  {roundTrips: number; switches: number} {
+  let switches = 0, roundTrips = 0, prevQ: number | null = null, away = false;
+  const first = points[from] ?? null, q0 = first ? first.q : null;
+  for (let i = from; i <= to; i++) {
+    const p = points[i] ?? null;
+    if (!p) { prevQ = null; away = false; continue; }
+    if (prevQ !== null && p.q !== prevQ) switches++;
+    if (q0 !== null && i > from) {
+      if (p.q !== q0) away = true;
+      else if (away) { roundTrips++; away = false; }
+    }
+    prevQ = p.q;
+  }
+  return {roundTrips, switches};
+}
+
+/** Daily quadrant trajectory for one industry up to `t` (no future prices). */
+export function trajectory(data: MarketData, base: string, code: string, t: number): Trajectory {
+  if (!indices[base] || !data.prices[base] || !data.dates[t] || !Number.isInteger(t) || t < 0)
+    throw Error('基准或日期无效。');
+  const pool = data.sectorNames ?? sectors;
+  const points = buildTrail(data.prices[code], data.prices[base], data.dates, t);
+  const {entered, streak} = trailSummary(points, t);
+  return {code, name: labelFor(code, pool), points, entered, streak};
 }
 
 export function snapshot(data: MarketData, base: string, t: number, span: number): Snapshot {
   if (!indices[base] || !data.prices[base] || !data.dates[t] ||
       !Number.isInteger(t) || !periods[span] || t < 20 + Number(span)) throw Error('基准、日期或周期无效。');
-  const current = [0, 0, 0, 0], past = [0, 0, 0, 0], bench = data.prices[base];
-  const rows: RotationRow[] = Object.keys(sectors).filter(c => data.prices[c]).map(code => {
+  const pool = data.sectorNames ?? sectors;
+  const current = [0, 0, 0, 0], past = [0, 0, 0, 0];
+  const bench = data.prices[base];
+  const rows: RotationRow[] = [], missing: MissingSymbol[] = [];
+  // Current point uses t/t-5/t-20; comparison point uses t-span and its own
+  // 5/20-day lookbacks. Both endpoints must exist for the same industry.
+  const required = [...new Set([
+    t, t - 5, t - 20, t - span, t - span - 5, t - span - 20
+  ])].sort((a, b) => a - b);
+  for (const [code, name] of Object.entries(pool)) {
     const asset = data.prices[code];
-    const now = point(asset, bench, t), prev = point(asset, bench, t - span);
+    if (!asset) continue;
+    const absent = required.filter(i => !validPrice(asset[i]) || !validPrice(bench[i]));
+    if (absent.length) {
+      missing.push({code, name, dates: absent.map(i => data.dates[i])});
+      continue;
+    }
+    const now = point(asset, bench, t)!, prev = point(asset, bench, t - span)!;
+    const trail = buildTrail(asset, bench, data.dates, t);
+    const {entered, streak} = trailSummary(trail, t);
+    const {roundTrips, switches} = intervalStats(trail, t - span, t);
     current[now.q]++;
     past[prev.q]++;
-    return {
-      name: sectors[code], code, ...now, prev, moved: prev.q !== now.q,
-      distance: Math.hypot(now.x - prev.x, now.y - prev.y)
-    };
-  });
+    rows.push({
+      name, code, ...now, prev, moved: prev.q !== now.q,
+      distance: Math.hypot(now.x - prev.x, now.y - prev.y),
+      entered: entered ?? data.dates[t], streak: streak || 1, roundTrips, switches
+    });
+  }
   const movers = rows.filter(r => r.moved).sort((a, b) => b.distance - a.distance);
-  return {date: data.dates[t], earlier: data.dates[t - span], base, span, rows, current, past, movers};
+  return {date: data.dates[t], earlier: data.dates[t - span], base, span, rows, current, past, movers, missing};
 }
 
-export function indexStats(series: number[] | undefined, t: number): IndexStats | null {
+export function indexStats(series: readonly (number | null)[] | undefined, t: number): IndexStats | null {
   if (!series) return null;
-  const close = series[t], change = 100 * (close / series[t - 1] - 1);
-  const ma = (i: number) => i < 59 ? null : series.slice(i - 59, i + 1).reduce((a, b) => a + b, 0) / 60;
+  const close = series[t];
+  if (!validPrice(close)) return null;
+  const prev = t > 0 ? series[t - 1] : undefined;
+  const change = validPrice(prev) ? 100 * (close / prev - 1) : null;
+  // A 60-day window containing any missing quote yields null rather than
+  // averaging a shorter or non-contiguous slice.
+  const ma = (i: number): number | null => {
+    if (i < 59) return null;
+    let sum = 0;
+    for (let k = i - 59; k <= i; k++) {
+      const v = series[k];
+      if (!validPrice(v)) return null;
+      sum += v;
+    }
+    return sum / 60;
+  };
   const average = ma(t);
   const start = Math.max(0, t - 39);
   const trend = series.slice(start, t + 1);

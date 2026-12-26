@@ -1,9 +1,10 @@
-import {bandOf, labels, palette, pct, scoreOf} from '../../lib/sentiment.ts';
+import {bandOf, labels, palette, pct, scoreNote, scoreOf} from '../../lib/sentiment.ts';
 import type {SentimentPayload} from '../../shared/types.ts';
 
 export function Gauge({state}: {state: SentimentPayload}) {
   const score = scoreOf(state);
   const band = bandOf(score);
+  const note = scoreNote(state);
   const point = (v: number, r: number) => {
     const rad = Math.PI * (v / 100 - 1);
     return (150 + r * Math.cos(rad)).toFixed(2) + ' ' + (132 + r * Math.sin(rad)).toFixed(2);
@@ -28,6 +29,7 @@ export function Gauge({state}: {state: SentimentPayload}) {
         <span>上涨占比 <b>{pct(m ? m.up / m.total : null)}</b></span>
         <span>封板率 <b>{pct(state.board?.sealRate)}</b></span>
       </div>
+      {note && <p id="scoreNote" className="sub" style={{textAlign: 'center', marginTop: '8px'}}>{note}</p>}
     </>
   );
 }

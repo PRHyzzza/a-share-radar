@@ -1,5 +1,5 @@
 import {validDate} from './rotation.ts';
-import type {BoardLevel, BoardStats, BreadthStats} from './types.ts';
+import type {BoardLevel, BoardStats, BreadthStats, MarketSnapshot} from './types.ts';
 
 const pageLevels = ['one', 'two', 'three', 'four', 'five_plus'];
 
@@ -50,21 +50,60 @@ export function breadth(rows: any[]): BreadthStats {
   const seen = new Set<string>(), changes: number[] = [], bins = Array(9).fill(0);
   let turnover: number | null = 0, up = 0, down = 0;
   for (const row of rows) {
-    const p = row?.price_change_ratio_pct;
-    if (typeof row?.thscode !== 'string' || !row.thscode || seen.has(row.thscode) ||
-       !Number.isFinite(p) || !Number.isFinite(row.volume) || row.volume <= 0) continue;
+    if (typeof row?.thscode !== 'string' || !row.thscode || seen.has(row.thscode)) continue;
+    // Suspended or zero-volume stocks are excluded completely. Turnover is independent
+    // of price-change validity: a traded stock with a missing change still contributes.
+    if (!Number.isFinite(row.volume) || row.volume <= 0) continue;
     seen.add(row.thscode);
+    // Incomplete amounts should not be displayed as full-market turnover.
+    if (!Number.isFinite(row.turnover) || row.turnover < 0) turnover = null;
+    else if (turnover !== null) turnover += row.turnover;
+    const p = row.price_change_ratio_pct;
+    if (!Number.isFinite(p)) continue;
     bins[binIndex(p)]++;
     changes.push(p);
     if (p > 0) up++;
     if (p < 0) down++;
-    // Incomplete amounts should not be displayed as full-market turnover.
-    if (!Number.isFinite(row.turnover) || row.turnover < 0) turnover = null;
-    else if (turnover !== null) turnover += row.turnover;
   }
   const total = changes.length;
   if (!total) throw Error('快照中暂无有效成交记录。');
   changes.sort((a, b) => a - b);
   const median = (changes[Math.floor((total - 1) / 2)] + changes[Math.floor(total / 2)]) / 2;
   return {total, up, down, flat: total - up - down, median, turnover, bins};
+}
+
+// Engineering policy, not an exchange rule: intraday sources more than 15 minutes apart
+// are treated as different points in the session and are not combined into one score.
+export const INTRADAY_GAP_MS = 15 * 60 * 1000;
+
+function intraday(timestamp: number, tradeDate: string): boolean {
+  if (!Number.isFinite(timestamp)) return false;
+  const iso = new Date(timestamp + 28800000).toISOString();
+  return iso.slice(0, 10) === tradeDate && iso.slice(11, 19) < '15:00:00';
+}
+
+/** Why the composite temperature cannot be scored, or null when it can. */
+export function temperatureReason(board: BoardStats | null | undefined, market: MarketSnapshot | null | undefined): string | null {
+  if (!board && !market) return '缺少涨停统计与全市场快照，暂不评分。';
+  if (!board) return '缺少涨停统计，暂不评分。';
+  if (!market) return '缺少全市场快照，暂不评分。';
+  if (board.date !== market.date) return '涨停统计与全市场快照日期不同，暂不评分。';
+  if (market.calendarVerified === false) return '交易日历不可用，快照交易日未核实，暂不评分。';
+  if (board.sealRate == null) return '涨停统计缺少封板率，暂不评分。';
+  if (!(market.total > 0)) return '全市场快照缺少有效家数，暂不评分。';
+  const earliest = market.earliestTimestamp ?? market.timestamp;
+  const latest = market.latestTimestamp ?? market.timestamp;
+  const times = [board.timestamp, market.timestamp, earliest, latest].filter(Number.isFinite);
+  const anyIntraday = intraday(board.timestamp, board.date) || intraday(market.timestamp, market.date) ||
+    intraday(earliest, market.date) || intraday(latest, market.date);
+  // After-close or weekend data is final for the session, so different ready times
+  // are not penalised. Only clearly different intraday observation times block scoring.
+  if (anyIntraday && times.length && Math.max(...times) - Math.min(...times) > INTRADAY_GAP_MS)
+    return '盘中数据就绪时间相差超过 15 分钟，暂不评分。';
+  return null;
+}
+
+export function temperatureScore(board: BoardStats | null | undefined, market: MarketSnapshot | null | undefined): number | null {
+  if (temperatureReason(board, market) !== null) return null;
+  return Math.round(60 * market!.up / market!.total + 40 * board!.sealRate!);
 }

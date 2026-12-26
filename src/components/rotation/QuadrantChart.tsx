@@ -1,4 +1,4 @@
-import {useEffect, useLayoutEffect, useRef, useState} from 'react';
+import {useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import type {PointerEvent as ReactPointerEvent, MouseEvent as ReactMouseEvent, KeyboardEvent as ReactKeyboardEvent, FocusEvent as ReactFocusEvent} from 'react';
 import {groups} from '../../shared/rotation.ts';
 import {plot} from '../../lib/charts.ts';
@@ -83,13 +83,20 @@ export function QuadrantChart({snap, span, trace, filter, focusCode, onFocusCode
   };
 
   const row = tipCode ? snap.rows.find(r => r.code === tipCode) : undefined;
-  const html = size.w && size.h ? plot(snap, size.w, size.h, {trace, filter, focus: focusCode}) : '';
+  const html = useMemo(() => ({__html: size.w && size.h ? plot(snap, size.w, size.h, {trace, filter}) : ''}),
+    [snap, size.w, size.h, trace, filter]);
+  useLayoutEffect(() => {
+    for (const el of boxRef.current?.querySelectorAll<SVGGElement>('[data-code]') ?? []) {
+      el.classList.toggle('lit', el.dataset.code === focusCode);
+      el.classList.toggle('faded', !!focusCode && el.dataset.code !== focusCode);
+    }
+  }, [html, focusCode]);
   return (
     <>
       <div className="chart" id="chart" ref={boxRef}
         onPointerMove={onPointerMove} onPointerLeave={hideTip} onClick={onClick}
         onFocus={onFocus} onBlur={hideTip} onKeyDown={onKeyDown}
-        dangerouslySetInnerHTML={{__html: html}} />
+        dangerouslySetInnerHTML={html} />
       {row ? (
         <div id="tip" role="tooltip" ref={tipRef}>
           <div className="item-head"><strong>{row.name} · {row.code.slice(2)}</strong><Chip q={row.q}/></div>

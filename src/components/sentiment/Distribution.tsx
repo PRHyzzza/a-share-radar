@@ -33,7 +33,7 @@ export function Distribution({market}: {market: MarketSnapshot | null}) {
         <div className="metrics">
           <span>涨跌幅中位数 <b>{sign(m.median)}</b></span>
           <span>涨跌比 <b>{m.down ? (m.up / m.down).toFixed(2) : '—'}</b></span>
-          <span>成交额 <b>{m.turnover == null ? '—' : fmt(Math.round(m.turnover / 1e8)) + ' 亿'}</b></span>
+          <span title={m.turnover == null ? '部分成交记录金额缺失，不展示不完整总额' : undefined}>成交额 <b>{m.turnover == null ? '—' : fmt(Math.round(m.turnover / 1e8)) + ' 亿'}</b></span>
         </div>
       </>
     );

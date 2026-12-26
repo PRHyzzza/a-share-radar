@@ -1,7 +1,6 @@
 // Approximate coordinates read from the supplied illustration. Neither these
 // coordinates nor the interpolated price histories are historical market quotes.
 import {baseCode, indices, sectors} from './rotation.ts';
-import type {MarketData} from './types.ts';
 
 // x, y, x five sessions earlier, y five sessions earlier
 const anchors: Record<string, [number, number, number, number]> = {
@@ -19,7 +18,7 @@ const anchors: Record<string, [number, number, number, number]> = {
 const tiles: [number, number, number][] = [[4150, 1.28, -4.3], [3639.59, 1.08, -2.2], [10768.18, 1.59, -8.7],
   [2335.84, 1.51, -14.6], [1366.16, 2.84, -1.1]];
 
-export function createDemo(): MarketData {
+export function createDemo(): {dates: string[]; prices: Record<string, number[]>} {
   let seed = 7130;
   function noise() {
     seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;

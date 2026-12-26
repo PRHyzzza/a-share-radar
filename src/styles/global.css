@@ -43,6 +43,24 @@ nav .active:after{position:absolute;content:"";bottom:-1px;height:3px;left:0;rig
 .date-label{position:relative;font-family:"Segoe UI",sans-serif;font-weight:550;gap:8px;height:100%;padding:0 5px}
 .date-label .icon{color:#5b6c83}
 .dashboard{display:grid;grid-template-columns:minmax(0,1fr) clamp(302px,24.8vw,380px);gap:20px}
+.universe{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;font-size:13px;color:#61728c;margin:0 0 14px}
+.universe .segments{margin:0;background:#e7ecf5}
+.universe .segments button{padding:5px 13px}
+.data-warning{margin:0 0 12px;border:1px solid #f1d9af;border-radius:9px;padding:9px 14px;color:#945412;background:#fffbf3;font-size:13px}
+.data-warning summary{color:inherit}
+.data-warning div{margin-top:5px}
+.members{border-top:1px solid var(--line);padding-top:16px;margin-top:18px}
+.member-stats{display:grid;grid-template-columns:repeat(4,1fr);background:#f4f7fd;border-radius:10px;padding:10px 4px;margin:12px 0;font-size:12px;text-align:center}
+.member-stats b{display:block;font-size:15px;color:var(--ink)}
+.members table{margin:9px 0;font-size:13px}
+.members :is(th,td){padding:6px 5px}
+.members tr{cursor:default}
+.members td:first-child{white-space:normal}
+.members small{display:block;color:var(--muted)}
+.members em{font-style:normal;font-size:11px;color:var(--up);background:#fff2ee;padding:2px 3px;margin-left:4px}
+#tracking .mover .name{min-width:0;white-space:normal;overflow-wrap:anywhere}
+#tracking .mover small{white-space:normal}
+@media(max-width:430px){.member-stats{grid-template-columns:repeat(2,1fr);row-gap:8px}.members :is(th,td){font-size:12px;padding:6px 3px}}
 .card{background:white;border:1px solid #e3e8f0;border-radius:16px;box-shadow:0 2px 5px #1c315305}
 .main-card{min-width:0;display:flex;flex-direction:column}
 .controls{padding:19px 22px 15px;gap:16px}
@@ -66,6 +84,7 @@ nav .active:after{position:absolute;content:"";bottom:-1px;height:3px;left:0;rig
 .sector,.trajectory{transition:opacity .13s}
 .sector:hover .ring,.sector:focus-visible .ring,.sector.lit .ring{opacity:.22}
 .faded{opacity:.14}
+.chart .lit{opacity:1}
 .summary{display:grid;grid-template-columns:repeat(4,1fr);margin:9px 21px 0;border-top:1px solid var(--line);padding:16px 0}
 .summary button{position:relative;gap:9px;height:36px;border-radius:7px}
 .summary button:not(:first-child):before{content:"";position:absolute;left:0;height:22px;border-left:1px solid var(--line)}

@@ -3,7 +3,7 @@ import {cls, codeText, previousLabel, signed} from '../../lib/format.ts';
 import type {RotationRow, SortKey, Span} from '../../shared/types.ts';
 
 const fields: [SortKey, string][] = [
-  ['name', '行业 / ETF'], ['q', '当前象限'], ['prev', '对比象限'],
+  ['name', '行业 / 代码'], ['q', '当前象限'], ['prev', '对比象限'],
   ['x', '相对强度 (%)'], ['y', '动量 (百分点)'], ['distance', '位移']
 ];
 

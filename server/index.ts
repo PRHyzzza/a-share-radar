@@ -3,11 +3,14 @@ import fs from 'node:fs/promises';
 import {existsSync} from 'node:fs';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {fuyao, tencent} from './providers.ts';
-import {sentiment, history} from './market-feed.ts';
+import {daily, tencent, shDate, windowAt} from './providers.ts';
+import {sentiment, history, sharedTape} from './market-feed.ts';
+import {industryDetail} from './industry.ts';
+import {loadLimitPool} from './limit-pools.ts';
+import {validDate} from '../src/shared/rotation.ts';
 import {readConfig, configureProxy} from './config.ts';
 
-export type Loader = () => unknown | Promise<unknown>;
+export type Loader = (params: URLSearchParams) => unknown | Promise<unknown>;
 export type Loaders = Map<string, Loader>;
 export interface ServerOptions {
   /** Directory containing the built frontend (Vite `dist/`). */
@@ -21,28 +24,42 @@ const types: Record<string, string> = {
 };
 
 const {port, fuyaoKey, marketProxy} = readConfig();
-const sources: Loaders = new Map<string, Loader>([
-  ['fuyao', () => fuyao(fuyaoKey)], ['tencent', () => tencent()],
-  ['sentiment', () => sentiment(fuyaoKey)], ['sentiment/history', () => history(fuyaoKey)]
-]);
+function defaultSources(): Loaders {
+  const tape = sharedTape(fuyaoKey);
+  return new Map<string, Loader>([
+    ['fuyao', () => daily(fuyaoKey, false)], ['tencent', () => tencent()],
+    ['industry', () => daily(fuyaoKey, true)],
+    ['industry/detail', p => industryDetail(fuyaoKey, p.get('code')!, tape)],
+    ['sentiment', () => sentiment(fuyaoKey, undefined, tape)],
+    ['sentiment/history', () => history(fuyaoKey)],
+    ['sentiment/pools', p => loadLimitPool(fuyaoKey, p.get('date')!, p.get('kind')! as 'up' | 'break' | 'down')]
+  ]);
+}
 let proxyError: Error | undefined;
 
-function refresh(source: string, caches: Map<string, {until: number; result: Promise<unknown>}>, loaders: Loaders) {
+type Cache = Map<string, {until: number; result: Promise<unknown>}>;
+
+function refresh(source: string, params: URLSearchParams, caches: Cache, loaders: Loaders) {
   if (proxyError) throw proxyError;
-  const entry = caches.get(source);
+  const now = Date.now();
+  const session = shDate(windowAt(now).end);
+  const key = source + ':' + session + ':' + params.toString();
+  const entry = caches.get(key);
   if (entry && entry.until > Date.now()) return entry.result;
+  for (const [k, v] of caches) if (v.until <= now) caches.delete(k);
   const current = {until: Infinity, result: Promise.resolve() as Promise<unknown>};
-  const ttl = source === 'sentiment' ? 60000 : 300000;
-  current.result = Promise.resolve().then(() => loaders.get(source)!()).then(data => {
-    current.until = Date.now() + ttl;
+  const ttl = ['sentiment', 'sentiment/pools', 'industry/detail'].includes(source) ? 60000 : 300000;
+  current.result = Promise.resolve().then(() => loaders.get(source)!(params)).then(data => {
+    const partial = source === 'sentiment/history' && (data as {warnings?: string[]})?.warnings?.length;
+    current.until = partial ? 0 : Date.now() + ttl;
     return data;
-  }).catch(error => { caches.delete(source); throw error; });
-  caches.set(source, current);
+  }).catch(error => { caches.delete(key); throw error; });
+  caches.set(key, current);
   return current.result;
 }
 
-export function createServer(loaders: Loaders = sources, options: ServerOptions = {}) {
-  const caches = new Map<string, {until: number; result: Promise<unknown>}>();
+export function createServer(loaders: Loaders = defaultSources(), options: ServerOptions = {}) {
+  const caches: Cache = new Map();
   const distRoot = path.resolve(options.dist ?? path.join(import.meta.dirname, '..', 'dist'));
   return http.createServer(async (req, res) => {
     const send = (status: number, body: string | Buffer, type = 'text/plain') => {
@@ -75,7 +92,18 @@ export function createServer(loaders: Loaders = sources, options: ServerOptions 
       if (req.headers.origin !== 'http://' + host || req.headers['x-market-action'] !== 'sync')
         return send(403, 'Forbidden');
       try {
-        const data = await refresh(name.slice(4), caches, loaders);
+        const source = name.slice(4);
+        const params = new URLSearchParams((req.url ?? '').split('?')[1]);
+        if (source === 'industry/detail') {
+          if (params.size !== 1 || !/^ti\d{6}$/.test(params.get('code') ?? ''))
+            return send(400, JSON.stringify({error: '行业代码无效。'}), 'application/json');
+        } else if (source === 'sentiment/pools') {
+          if (params.size !== 2 || !validDate(params.get('date') ?? '') ||
+              !['up', 'down', 'break'].includes(params.get('kind') ?? ''))
+            return send(400, JSON.stringify({error: '交易日或股票池无效。'}), 'application/json');
+        } else if (params.size) return send(400, JSON.stringify({error: '请求参数无效。'}), 'application/json');
+        params.sort();
+        const data = await refresh(source, params, caches, loaders);
         send(200, JSON.stringify(data), 'application/json');
       } catch (error) {
         // Only expose our Chinese error messages. Never relay request headers or raw API responses.

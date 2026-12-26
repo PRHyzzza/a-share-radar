@@ -45,6 +45,7 @@
 .tier i:before{display:block;content:'';height:100%;width:var(--width);border-radius:3px;background:var(--color)}
 #historyPrompt,.missing{min-height:216px}
 #historyPrompt{background:#f7f9fc;margin-top:12px;border-radius:9px}
+#trend:has(svg) + #historyPrompt{min-height:0;padding:12px;gap:8px}
 #historyNote{max-width:85%}
 .historyLabel{margin-top:13px;justify-content:flex-start;gap:16px;min-height:21px;flex-wrap:wrap}
 .key{gap:5px;font-size:12px}

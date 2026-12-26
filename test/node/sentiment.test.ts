@@ -40,7 +40,9 @@ test('Distribution endpoints are symmetric. Exclude suspensions and avoid duplic
   const rows = [-7, -5, -3, -1, 0, .01, 3, 5, 7].map(row);
   const out = breadth([...rows, rows[3], {...row(7, 9), volume: 0}, row(null, 10)]);
   assert.deepEqual(out.bins, Array(9).fill(1));
-  assert.deepEqual([out.up, out.flat, out.down, out.total, out.median, out.turnover], [4, 1, 4, 9, 0, 1107]);
+  assert.deepEqual([out.up, out.flat, out.down, out.total, out.median], [4, 1, 4, 9, 0]);
+  // The tenth traded stock still contributes turnover even with no valid return.
+  assert.equal(out.turnover, 10 * 123);
   assert.equal(breadth(market.item).median, .5);
   assert.equal(breadth([{...row(1, 8), turnover: null}]).turnover, null);
   assert.throws(() => breadth([]), /暂无/);

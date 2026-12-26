@@ -15,9 +15,9 @@ export function windowAt(now: number): {start: number; end: number} {
 export type GetJson = (url: string, headers: Record<string, string>, signal: AbortSignal) => Promise<any>;
 
 function limitError(body: any): Error {
-  return Error(body?.message === 'daily_limited'
+  return Object.assign(Error(body?.message === 'daily_limited'
     ? '今日行情调用额度已用完，请明天再试。'
-    : '行情请求已被限流，请稍后再试。');
+    : '行情请求已被限流，请稍后再试。'), {fuyaoCode: 4001});
 }
 
 function connectionError(error: any): Error {
@@ -79,11 +79,15 @@ export async function fuyaoData(key: string, path: string, params: Record<string
   return body.data;
 }
 
-export async function fuyao(key: string, get: GetJson = request, now: number = Date.now()): Promise<MarketData> {
+export async function fuyao(key: string, get: GetJson = request, now: number = Date.now(),
+  options: {sectorNames?: Record<string, string>; calendar?: string[]} = {}): Promise<MarketData> {
   if (!key) throw Error('未配置 FUYAO_API_KEY，请在项目目录的 .env 文件中填写后重启服务。');
   const series: RawSeries = {}, {start, end} = windowAt(now);
-  const signal = AbortSignal.timeout(25000);
-  const groups: [string, string[]][] = [
+  const {sectorNames, calendar} = options;
+  const signal = AbortSignal.timeout(sectorNames ? 55000 : 25000);
+  const groups: [string, string[]][] = sectorNames
+    ? [['a-share-index/prices', [...Object.keys(R.indices), ...Object.keys(sectorNames)]]]
+    : [
     ['a-share-index/prices', Object.keys(R.indices)],
     ['fund/market', Object.keys(R.sectors)]
   ];
@@ -97,8 +101,13 @@ export async function fuyao(key: string, get: GetJson = request, now: number = D
         throw Error('同花顺' + kind + '日线格式异常。');
       for (const code of batch) {
         const group = result.item.find((g: any) => g?.thscode === ticker(code));
-        if (!Array.isArray(group?.item) || !group.item.length)
-          throw Error(R.names[code] + '（' + ticker(code) + '）缺少日线，未替换当前数据。');
+        if (!Array.isArray(group?.item) || !group.item.length) {
+          if (sectorNames?.[code] && (!group || Array.isArray(group.item))) {
+            series[code] = {};
+            continue;
+          }
+          throw Error((R.names[code] ?? '行业指数') + '（' + ticker(code) + '）缺少日线，未替换当前数据。');
+        }
         series[code] = normalize(group.item.map((bar: any) => {
           if (!Number.isSafeInteger(bar?.date_ms) || bar.date_ms < start || bar.date_ms > end)
             throw Error('日线时间无效或超出请求范围。');
@@ -107,7 +116,46 @@ export async function fuyao(key: string, get: GetJson = request, now: number = D
       }
     }
   }
-  return R.align(series);
+  const data = R.align(series, calendar, sectorNames);
+  if (sectorNames && !Object.keys(sectorNames).some(c => Object.keys(series[c]).length))
+    throw Error('行业指数尚无可用日线，未替换当前数据。');
+  return data;
+}
+
+export async function daily(key: string, industry: boolean, get: GetJson = request, now = Date.now()): Promise<MarketData> {
+  const signal = AbortSignal.timeout(12000);
+  const {start, end} = windowAt(now);
+  const compact = (time: number) => shDate(time).replaceAll('-', '');
+  let calendar: string[] | undefined;
+  try {
+    const days = await fuyaoData(key, 'a-share/calendar/trading-days',
+      {start_date: compact(start), end_date: compact(end)}, '交易日历', signal, get);
+    const dates = parseTradingDates(days).filter(day => day >= shDate(start) && day <= shDate(end));
+    if (dates.length >= 41) calendar = dates;
+  } catch (e) {
+    if (![2003, 3002, 5002, 5003].includes((e as {fuyaoCode: number}).fuyaoCode)) throw e;
+  }
+  let sectorNames: Record<string, string> | undefined;
+  if (industry) {
+    const catalog = await fuyaoData(key, 'a-share-index/catalog/ths-index-list',
+      {tag: 'industry'}, '行业目录', signal, get);
+    if (!Array.isArray(catalog?.item)) throw Error('行业指数目录格式异常。');
+    sectorNames = {};
+    for (const row of catalog.item) {
+      if (!/^\d{6}\.TI$/.test(row?.thscode) || typeof row.name !== 'string' || !row.name.trim())
+        throw Error('行业指数代码或名称格式异常。');
+      sectorNames['ti' + row.thscode.slice(0, 6)] = row.name.trim();
+    }
+    if (!Object.keys(sectorNames).length) throw Error('行业指数目录为空。');
+  }
+  const data = await fuyao(key, get, now, {sectorNames, calendar});
+  return {...data, expectedDate: calendar?.at(-1), calendarVerified: !!calendar};
+}
+
+export function parseTradingDates(data: any): string[] {
+  if (!Array.isArray(data?.item)) return [];
+  return [...new Set<string>(data.item.map((i: any) => String(i?.date).replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3')))]
+    .filter(R.validDate).sort();
 }
 
 export async function tencent(get: GetJson = request, now: number = Date.now()): Promise<MarketData> {

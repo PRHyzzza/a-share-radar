@@ -85,10 +85,12 @@ function StatusBadge({next}: {next: boolean | null}) {
   );
 }
 
+const maxPreviewStocks = 3;
+
 function StockPills({stocks, showLevel}: {stocks: LadderStock[]; showLevel?: boolean}) {
   return (
     <>
-      {stocks.map(stock => (
+      {stocks.slice(0, maxPreviewStocks).map(stock => (
         <span key={stock.code} className="bl-pill"
           title={stock.code + ' · ' + stock.level + '板 · ' + statusTitle(stock.next)}>
           {showLevel && <em className="bl-level">{stock.level}板</em>}
@@ -96,6 +98,9 @@ function StockPills({stocks, showLevel}: {stocks: LadderStock[]; showLevel?: boo
           <i className={'bl-pill-state ' + statusClass(stock.next)}>{statusLabel(stock.next)}</i>
         </span>
       ))}
+      {stocks.length > maxPreviewStocks && (
+        <span className="bl-more">另 {stocks.length - maxPreviewStocks} 只</span>
+      )}
     </>
   );
 }

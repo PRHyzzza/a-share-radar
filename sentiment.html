@@ -5,66 +5,10 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>市场情绪 · 见微</title>
   <link rel="icon" href="./mark.svg">
-  <link rel="stylesheet" href="./style.css">
-  <link rel="stylesheet" href="./sentiment.css">
-  <script defer src="./sentiment-view.js"></script>
+  <script type="module" src="/src/sentiment-main.tsx"></script>
 </head>
 <body>
-  <header>
-    <div class="wrap topbar">
-      <a class="brand" href="./index.html"><img src="./mark.svg" width="32" height="32" alt="">见微</a>
-      <nav aria-label="视图">
-        <a href="./index.html"><svg class="icon" viewBox="0 0 24 24"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></svg>行业轮动</a>
-        <a href="./index.html#rows"><svg class="icon" viewBox="0 0 24 24"><path d="M9 5h12M9 12h12M9 19h12M3 5h1M3 12h1M3 19h1"/></svg>行业明细</a>
-        <a class="active" href="./sentiment.html" aria-current="page"><svg class="icon" viewBox="0 0 24 24"><path d="M2 12h4l4-9 4 18 4-9h4"/></svg>市场情绪</a>
-      </nav>
-      <div class="tools">
-        <button id="help" aria-label="指标说明"><svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.4"/><path d="M9 9a3 3 0 1 1 5 2c-1 .7-2 1-2 3m0 3h.01"/></svg><span>指标说明</span></button>
-        <span class="divider"></span>
-        <button id="source" aria-label="数据来源"><span class="status"></span><span id="feedName">同花顺扶摇</span><svg class="icon" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button>
-      </div>
-    </div>
-  </header>
-  <main class="wrap">
-    <section class="headline">
-      <div class="title"><h1>市场情绪</h1><span id="stamp"></span></div>
-      <div class="buttons">
-        <button id="export" disabled><svg class="icon" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>导出 CSV</button>
-        <button id="refresh" class="primary"><svg class="icon" viewBox="0 0 24 24"><path d="M20 4v6h-6M4 20v-6h6M4 10a8 8 0 0 1 15-2l1 2m0 4a8 8 0 0 1-15 2l-1-2"/></svg>刷新行情</button>
-      </div>
-    </section>
-    <div id="message" role="status" hidden></div>
-    <section class="card" id="empty"><h2 id="waiting">正在获取全 A 行情…</h2><p id="issue"></p><button id="sample" hidden>查看示例数据</button></section>
-    <div id="panels" hidden>
-      <div class="overview">
-        <section class="card temperature">
-          <div class="heading"><h2>情绪温度</h2><button id="formula">计算口径 <span>↗</span></button></div>
-          <div id="dial"></div>
-          <div id="composition"></div>
-        </section>
-        <section class="card distribution">
-          <div class="heading"><h2>涨跌分布</h2><span id="coverage"></span></div>
-          <div id="breadth"></div>
-        </section>
-      </div>
-      <section class="card" id="indicators" aria-label="涨停表现"></section>
-      <div class="detail">
-        <section class="card">
-          <div class="heading"><h2>连板梯队</h2><span id="boardDate"></span></div>
-          <div id="levels"></div>
-        </section>
-        <section class="card">
-          <div class="heading"><h2>近 10 日走势</h2>
-            <div class="segments" id="modes" hidden><button data-mode="count" class="active">涨停与炸板</button><button data-mode="rate">封板率</button></div>
-          </div>
-          <div id="trend"></div>
-          <div id="historyPrompt"><p id="historyNote">按交易日加载最近 10 个收盘日的涨停统计。</p>
-            <button id="loadHistory">加载历史数据</button></div>
-        </section>
-      </div>
-    </div>
-    <footer><span id="note"></span><span>仅供研究，不构成投资建议</span></footer>
-  </main>
-  <dialog id="modal" aria-labelledby="modalTitle"><div class="modal-head"><h2 id="modalTitle"></h2><button id="dismiss" aria-label="关闭">✕</button></div><div id="content"></div></dialog>
+  <div id="root"></div>
+  <noscript>请启用 JavaScript 以查看市场情绪。</noscript>
 </body>
 </html>

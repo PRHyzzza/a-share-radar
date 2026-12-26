@@ -2,16 +2,28 @@
 
 项目包含行业轮动象限图、行业明细和市场情绪。项目用日线规则计算行业位置、象限变化与位移，目前没有接入 AI 模型。
 
+技术栈：React 19 + TypeScript + Vite，包管理器 pnpm。本地 Node 服务没有运行时依赖，直接由 Node 运行 TypeScript（类型擦除）。
+
 ## 启动
 
-- 双击 `index.html` 可离线体验示例、导入本地 CSV、查看明细和导出结果。页面无外部脚本、字体或构建依赖。
-- Windows 上双击 `start.cmd` 启动本地服务并打开浏览器。建议使用 Node.js 22 或更新版本，无需安装 npm 依赖。也可以在当前目录运行 `node server.js`，打开 <http://127.0.0.1:4317/>。端口可通过 `.env` 中的 `PORT` 更改。
-- 首次打开行业轮动使用示例数据。点右上角的数据来源可手动同步行情或导入文件。同步或导入成功后，浏览器将按来源地址在本机缓存最近一套数据。文件模式与本地服务模式各自独立。选用示例数据可清除当前来源下的行情缓存。
-- 运行 `node --test` 检验计算、导入、行情适配器和本地 HTTP 服务。测试使用构造的接口响应，无需真实密钥。
+环境要求：Node.js ≥ 22.18（运行 TypeScript 所需；代理自动配置建议使用 Node.js 26），以及 pnpm。
+
+```bash
+pnpm install
+pnpm dev      # 开发：前端 http://127.0.0.1:5173/ ，接口服务 http://127.0.0.1:4317/ ，/api 由 Vite 代理
+pnpm start    # 构建并启动本地服务 http://127.0.0.1:4317/ ，自动打开浏览器
+pnpm build    # 仅类型检查并构建前端到 dist/
+pnpm test     # 运行全部测试
+```
+
+- Windows 上也可以双击 `start.cmd`，它会执行 `pnpm start`。端口可通过 `.env` 中的 `PORT` 更改（开发代理会同步读取）。
+- 前端由 `server/index.ts` 托管 `dist/`，因此需要先构建（`pnpm build` 或 `pnpm start` 会自动构建）。不再支持直接双击 `index.html` 离线打开。
+- 首次打开行业轮动使用示例数据。点右上角的数据来源可手动同步行情或导入文件。同步或导入成功后，浏览器将按来源地址在本机缓存最近一套数据。选用示例数据可清除当前来源下的行情缓存。
+- `pnpm test:node` 运行计算、导入、行情适配器、本地 HTTP 服务与配置测试（`node --test`）；`pnpm test:ui` 运行页面组件测试（Vitest + jsdom）。测试使用构造的接口响应，无需真实密钥。
 
 ## 图表与口径
 
-每个行业选取一只 ETF 进行近似跟踪，完整清单见页面「指标说明」和 `rotation.js`。主题之间可能有成分重叠。例如，白酒使用酒类 ETF 代表，其范围可能比白酒行业更广。默认基准为沪深300，也可以选择已加载的其他指数作为基准。
+每个行业选取一只 ETF 进行近似跟踪，完整清单见页面「指标说明」和 `src/shared/rotation.ts`。主题之间可能有成分重叠。例如，白酒使用酒类 ETF 代表，其范围可能比白酒行业更广。默认基准为沪深300，也可以选择已加载的其他指数作为基准。
 
 设 P 为 ETF 收盘价，B 为基准收盘点位，t 为当前选中的共同交易日。
 
@@ -26,23 +38,23 @@
 
 ## 市场情绪
 
-通过本地服务打开 [市场情绪](http://127.0.0.1:4317/sentiment.html) 时自动同步一次。使用文件模式打开时仅展示标识明确的模拟数据。同步失败后可重试或手动查看示例，页面不会自动回退到示例。
+打开 `/sentiment.html` 时自动同步一次。同步失败后可重试或手动查看示例，页面不会自动回退到示例。
 
-| 本地 POST 路由 | 扶摇数据 | 缓存 |
+| 本地 POST 路由 | 数据 | 缓存 |
 | --- | --- | --- |
-| `/api/sentiment` | [涨停统计](https://fuyao.aicubes.cn/docs/api-reference/limit-up-statistics/) 和 [全 A 行情快照](https://fuyao.aicubes.cn/docs/api-reference/prices/) | 60 秒 |
+| `/api/sentiment` | [涨停统计](https://fuyao.aicubes.cn/docs/api-reference/limit-up-statistics/)、[全 A 行情快照](https://fuyao.aicubes.cn/docs/api-reference/prices/) 和 [交易日历](https://fuyao.aicubes.cn/docs/api-reference/calendar/) | 60 秒 |
 | `/api/sentiment/history` | 点击「加载历史数据」后查询 [交易日历](https://fuyao.aicubes.cn/docs/api-reference/calendar/) 和最近 10 个已收盘交易日的涨停统计 | 5 分钟 |
 
 - 快照按 `limit=1000` 请求，按实际返回条数翻页。服务端检查股票代码重复、各页日期及总数一致性，不把残缺快照作为全市场结果。浏览器只接收统计值。无成交量、涨跌幅无效的股票不计入分布。分档边界 ±3%、±5%、±7% 归入绝对值较大的一档。
-- 情绪温度为自定义观察指标，取整计算 `60 × 上涨家数 / 有效家数 + 40 × 封板率`。封板率取接口返回的小数，首板无晋级率。高低分界为 20、40、60、80。快照取北京时间，涨停统计取业务日期，两者不同日、数据缺失或单项权限不足时不算总分。
+- 情绪温度为自定义观察指标，取整计算 `60 × 上涨家数 / 有效家数 + 40 × 封板率`。封板率取接口返回的小数，首板无晋级率。高低分界为 20、40、60、80。快照接口只返回数据就绪时间，服务端按北京时间将其归到交易日历中不晚于该时间的最近交易日（周末、节假日归到上一交易日），再与涨停统计的业务日期 `trade_date` 比对。日期不同（如盘中涨停统计尚未更新）、数据缺失或单项权限不足时不算总分，仅分别展示；交易日历不可用时退回按快照时间取日期。
 - 连板梯队按五档分别展示家数与晋级率，横条相对于最大档家数。最高连板取精确板数中家数大于零的最大值。CSV 包含当前统计以及已加载的历史，比例字段以小数保存。
-- 情绪看板由 `sentiment.html`、`sentiment-view.js`、`sentiment.css` 构成。`market-feed.js` 负责 API 分页与交易日对齐，`sentiment.js` 负责统计。运行 `node --test test/sentiment.test.js` 检查模拟响应与本地 HTTP 流程。
+- 情绪看板由 `src/pages/SentimentPage.tsx` 和 `src/components/sentiment/` 组成。`server/market-feed.ts` 负责 API 分页与交易日对齐，`src/shared/sentiment-stats.ts` 负责统计。运行 `pnpm test` 检查模拟响应、本地 HTTP 流程与页面渲染。
 
 ## 真实数据
 
 ### 网络和代理
 
-运行 `start.cmd` 时，行情请求由本地 Node.js 服务发出。程序不会修改系统或浏览器的代理设置。自动读取代理和手动指定代理使用 Node.js 内置功能，建议使用 Node.js 26，也支持 24.14 起的 24.x 和 25.4 起的 25.x。
+运行本地服务时，行情请求由 Node.js 服务发出。程序不会修改系统或浏览器的代理设置。自动读取代理和手动指定代理使用 Node.js 内置功能，建议使用 Node.js 26，也支持 24.14 起的 24.x 和 25.4 起的 25.x。
 
 通常无需改动配置。如要单独指定行情服务的连接方式，在 `.env` 中设置 `MARKET_PROXY`，保存后重启服务。
 
@@ -54,17 +66,17 @@
 
 代理地址支持 `http://` 和 `https://`。程序遵守 `NO_PROXY` 排除列表。较旧的 Node.js 若不支持自动配置，会使用启动时的网络设置。显式指定代理但无法应用时，服务会提示错误，仍可使用示例或 CSV。
 
-域名解析失败、连接被拒绝或超时都不能说明密钥是否有效。收到扶摇的 `2001` 时检查密钥，`2003` 时检查对应的指数或 ETF 行情权限。`4001` 和 HTTP 429 表示限流，若提示当日额度用完，请次日再试。程序不会自动重试或切换数据源。
+域名解析失败、连接被拒绝或超时都不能说明密钥是否有效。收到的 `2001` 时检查密钥，`2003` 时检查对应的指数或 ETF 行情权限。`4001` 和 HTTP 429 表示限流，若提示当日额度用完，请次日再试。程序不会自动重试或切换数据源。
 
-### 同花顺扶摇
+### 同花顺
 
-启动时，服务端自动读取与 `server.js` 同目录的 `.env`。已有配置时直接运行 `start.cmd`。如果换电脑或从源码重新部署，请复制 `.env.example` 为 `.env`，在 `FUYAO_API_KEY=` 后填入自己的密钥。
+启动时，服务端自动读取项目根目录的 `.env`。已有配置时直接运行 `pnpm start` 或 `start.cmd`。如果换电脑或从源码重新部署，请复制 `.env.example` 为 `.env`，在 `FUYAO_API_KEY=` 后填入自己的密钥。
 
 修改后须重启服务。非空的系统环境变量优先于文件配置。缺少密钥时，仍可使用示例、CSV 和腾讯日线。点击右上角数据来源，选择「同步同花顺日线」才会发起请求。
 
 `.env` 在本机以明文保存，已列入 `.gitignore`。请勿分享此文件或将其打入发布包。示例文件应一直保留空密钥。
 
-选择「同步同花顺日线」后，服务端按 [ETF 历史日线](https://fuyao.aicubes.cn/docs/api-reference/fund-market/) 和 [指数历史 K 线](https://fuyao.aicubes.cn/docs/api-reference/a-share-index/) 的批量接口读取约 310 个自然日的行情。每次至多 10 个代码，共 3 批 ETF 和 1 批指数。需要账号开通对应权限，调用可能消耗接口额度。ETF 采用接口提供的前复权收盘价。密钥通过请求头发送到扶摇，浏览器只接收对齐后的价格序列。详细鉴权见 [快速开始](https://fuyao.aicubes.cn/docs/quickstart/)。
+选择「同步同花顺日线」后，服务端按 [ETF 历史日线](https://fuyao.aicubes.cn/docs/api-reference/fund-market/) 和 [指数历史 K 线](https://fuyao.aicubes.cn/docs/api-reference/a-share-index/) 的批量接口读取约 310 个自然日的行情。每次至多 10 个代码，共 3 批 ETF 和 1 批指数。需要账号开通对应权限，调用可能消耗接口额度。ETF 采用接口提供的前复权收盘价。密钥通过请求头发送到，浏览器只接收对齐后的价格序列。详细鉴权见 [快速开始](https://fuyao.aicubes.cn/docs/quickstart/)。
 
 ### 腾讯日线
 
@@ -80,16 +92,26 @@
 
 ## 文件分工
 
-| 文件 | 职责 |
+| 路径 | 职责 |
 | --- | --- |
-| `rotation.js` | 观察池、交易日对齐、CSV 读取、象限与指数的计算 |
-| `demo.js` | 可复现的模拟数据，不参与真实行情的填补 |
-| `providers.js` | 扶摇和腾讯日线适配 |
-| `config.js` | 从项目目录的 .env 和进程环境读取服务端配置 |
-| `server.js` | 仅监听本机的静态页面服务、数据同步与短时缓存 |
-| `chart.js` | SVG 绘制、箭头、标签避让和指数小图 |
-| `app.js` | 交互、明细、缓存及导出 |
-| `index.html`、`style.css` | 页面结构、宽屏及移动布局 |
-| `test/rotation.test.js`、`test/config.test.js` | 行情、图表计算、服务、配置和本机代理的离线回归测试 |
+| `src/shared/rotation.ts` | 观察池、交易日对齐、CSV 读取、象限与指数的计算（前后端共用） |
+| `src/shared/demo.ts` | 可复现的模拟数据，不参与真实行情的填补 |
+| `src/shared/sentiment-stats.ts` | 涨停统计与涨跌分布聚合（前后端共用） |
+| `src/shared/types.ts` | 前后端共享的数据结构 |
+| `server/index.ts` | 仅监听本机的静态页面（`dist/`）服务、数据同步与短时缓存 |
+| `server/providers.ts` | 和腾讯日线适配 |
+| `server/market-feed.ts` | 情绪快照分页校验、按交易日历归入快照交易日与历史统计 |
+| `server/config.ts` | 从项目根目录的 `.env` 和进程环境读取服务端配置 |
+| `src/pages/RotationPage.tsx` | 行业轮动页面的状态与交互 |
+| `src/components/rotation/` | 象限图、轮动追踪、指数卡片、明细表、弹窗内容 |
+| `src/lib/charts.ts` | SVG 绘制、箭头、标签避让和指数小图 |
+| `src/lib/rows.ts`、`src/lib/export.ts`、`src/lib/format.ts` | 明细筛选排序、PNG/CSV 导出与格式化 |
+| `src/pages/SentimentPage.tsx`、`src/components/sentiment/`、`src/lib/sentiment.ts` | 市场情绪页面与统计口径 |
+| `src/components/` | 顶栏、图标、弹窗、象限标签等通用组件 |
+| `src/styles/` | 全局样式与市场情绪样式 |
+| `index.html`、`sentiment.html`、`src/main.tsx`、`src/sentiment-main.tsx` | Vite 多页入口与 React 挂载 |
+| `scripts/dev.mjs`、`scripts/start.mjs` | 开发与启动脚本 |
+| `test/node/`、`test/ui/` | Node 端逻辑/服务测试与页面组件测试 |
+| `vite.config.ts`、`vitest.config.ts`、`tsconfig.json` | 构建、开发代理与测试配置 |
 
-后续 AI 模块可以读取 `Rotation.snapshot(data, base, t, span)` 产生的结构化快照。上层需一并标注数据来源，分开处理示例行情和真实行情。
+后续 AI 模块可以读取 `src/shared/rotation.ts` 中 `snapshot(data, base, t, span)` 产生的结构化快照。上层需一并标注数据来源，分开处理示例行情和真实行情。

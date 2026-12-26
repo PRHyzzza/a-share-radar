@@ -5,78 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>行业轮动象限图 · 见微</title>
   <link rel="icon" href="./mark.svg">
-  <link rel="stylesheet" href="./style.css">
-  <script defer src="./rotation.js"></script>
-  <script defer src="./demo.js"></script>
-  <script defer src="./chart.js"></script>
-  <script defer src="./app.js"></script>
+  <script type="module" src="/src/main.tsx"></script>
 </head>
 <body>
-  <header>
-    <div class="wrap topbar">
-      <a class="brand" href="./index.html" aria-label="见微首页"><img src="./mark.svg" width="32" height="32" alt="">见微</a>
-      <nav aria-label="视图">
-        <button id="navChart" class="active"><i data-icon="grid"></i>行业轮动</button>
-        <button id="navRows"><i data-icon="list"></i>行业明细</button>
-        <a href="./sentiment.html"><i data-icon="activity"></i>市场情绪</a>
-      </nav>
-      <div class="tools">
-        <button id="help" aria-label="指标说明"><i data-icon="help"></i><span>指标说明</span></button>
-        <span class="divider"></span>
-        <button id="source" aria-label="选择数据来源"><span class="status"></span><span id="feedName">示例数据</span><i data-icon="down"></i></button>
-      </div>
-    </div>
-  </header>
-  <main class="wrap">
-    <section class="headline">
-      <div class="title"><h1 id="title">行业轮动象限图</h1><span id="total"></span></div>
-      <div class="buttons">
-        <div class="dates">
-          <button id="previous" aria-label="上一交易日"><i data-icon="left"></i></button>
-          <label class="date-label"><i data-icon="calendar"></i><span id="dateText"></span><select id="date" aria-label="选择交易日"></select></label>
-          <button id="next" aria-label="下一交易日"><i data-icon="right"></i></button>
-        </div>
-        <button class="primary" id="export"><i data-icon="download"></i><span>导出图片</span></button>
-      </div>
-    </section>
-    <div id="dashboard" class="dashboard">
-      <section class="card main-card" id="plotCard" aria-label="行业相对强弱与动量">
-        <div class="controls">
-          <label class="benchmark"><span>基准</span><b id="baseName"></b><i data-icon="down"></i><select aria-label="比较基准" id="benchmark"></select></label>
-          <div class="segments" aria-label="对比周期" id="spans">
-            <button data-span="5">近一周</button><button data-span="10">近两周</button><button data-span="20">近一月</button>
-          </div>
-          <div class="chart-tools">
-            <label class="toggle"><input type="checkbox" id="trace" checked><span></span>轮动轨迹</label>
-            <span class="divider"></span>
-            <button id="expand" title="放大图表" aria-label="放大图表"><i data-icon="expand"></i></button>
-          </div>
-          <label class="search" hidden><i data-icon="search"></i><input id="query" placeholder="行业或代码" aria-label="搜索行业或代码"></label>
-        </div>
-        <div class="chart" id="chart"></div>
-        <div id="summary" class="summary" aria-label="按象限筛选行业"></div>
-        <div id="tableView" hidden>
-          <div class="filters"><button id="all" class="active">全部行业</button><button id="changes">仅看跨象限</button><span id="found"></span></div>
-          <div class="scroll"><table><thead id="columns"></thead><tbody id="body"></tbody></table></div>
-        </div>
-      </section>
-      <aside class="card" id="tracking">
-        <div class="track-title"><i data-icon="activity"></i><h2>轮动追踪</h2><button id="trackHelp" title="轮动追踪规则" aria-label="轮动追踪规则"><i data-icon="info"></i></button></div>
-        <p id="trackCaption"></p>
-        <div id="movers"></div>
-        <button id="showAll"></button>
-      </aside>
-    </div>
-    <section id="market">
-      <div class="market-title"><h2>主要指数</h2><span><em></em>60 日均线</span></div>
-      <div id="tiles"></div>
-    </section>
-    <footer><span id="note"></span><span>仅供研究，不构成投资建议</span></footer>
-  </main>
-  <div id="tip" role="tooltip" hidden></div>
-  <div id="toast" role="status" hidden></div>
-  <dialog id="modal" aria-labelledby="modalTitle"><div class="modal-head"><h2 id="modalTitle"></h2><button id="dismiss" aria-label="关闭"><i data-icon="close"></i></button></div><div id="content"></div></dialog>
-  <input type="file" accept=".csv,text/csv" id="file" hidden>
+  <div id="root"></div>
   <noscript>请启用 JavaScript 以查看行业象限图。</noscript>
 </body>
 </html>

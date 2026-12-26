@@ -1,8 +1,36 @@
 {
   "name": "a-share-radar",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.28.0",
   "description": "见微 · A 股行业轮动象限图",
-  "scripts": { "start": "node server.js", "test": "node --test" },
-  "engines": { "node": "^20.12.0 || >=21.7.0" }
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "build": "pnpm run typecheck && vite build",
+    "start": "node scripts/start.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "pnpm run test:node && pnpm run test:ui",
+    "test:node": "node --test \"test/node/*.test.ts\"",
+    "test:ui": "vitest run"
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "dependencies": {
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@testing-library/dom": "^10.4.2",
+    "@testing-library/react": "^16.3.3",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.4.0",
+    "jsdom": "^31.3.0",
+    "typescript": "^5.9.3",
+    "vite": "^8.4.6",
+    "vitest": "^5.1.2"
+  }
 }

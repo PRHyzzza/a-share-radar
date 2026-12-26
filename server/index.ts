@@ -7,6 +7,10 @@ import {daily, tencent, shDate, windowAt} from './providers.ts';
 import {sentiment, history, sharedTape} from './market-feed.ts';
 import {industryDetail} from './industry.ts';
 import {loadLimitPool} from './limit-pools.ts';
+import {loadLadder} from './ladder.ts';
+import {loadFeedback} from './feedback.ts';
+import type {LimitPoolPayload} from '../src/shared/limit-pools.ts';
+import type {LadderPayload} from '../src/shared/ladder.ts';
 import {validDate} from '../src/shared/rotation.ts';
 import {readConfig, configureProxy} from './config.ts';
 
@@ -24,16 +28,24 @@ const types: Record<string, string> = {
 };
 
 const {port, fuyaoKey, marketProxy} = readConfig();
-function defaultSources(): Loaders {
+function defaultSources(caches: Cache): Loaders {
   const tape = sharedTape(fuyaoKey);
-  return new Map<string, Loader>([
+  const sources: Loaders = new Map<string, Loader>([
     ['fuyao', () => daily(fuyaoKey, false)], ['tencent', () => tencent()],
     ['industry', () => daily(fuyaoKey, true)],
     ['industry/detail', p => industryDetail(fuyaoKey, p.get('code')!, tape)],
     ['sentiment', () => sentiment(fuyaoKey, undefined, tape)],
     ['sentiment/history', () => history(fuyaoKey)],
+    ['sentiment/ladder', () => loadLadder(fuyaoKey)],
+    ['sentiment/feedback', p => loadFeedback(fuyaoKey, p.get('date')!, {
+      tape,
+      pool: (date, kind) => refresh('sentiment/pools', new URLSearchParams({date, kind}),
+        caches, sources) as Promise<LimitPoolPayload>,
+      ladder: () => refresh('sentiment/ladder', new URLSearchParams(), caches, sources) as Promise<LadderPayload>
+    })],
     ['sentiment/pools', p => loadLimitPool(fuyaoKey, p.get('date')!, p.get('kind')! as 'up' | 'break' | 'down')]
   ]);
+  return sources;
 }
 let proxyError: Error | undefined;
 
@@ -48,7 +60,8 @@ function refresh(source: string, params: URLSearchParams, caches: Cache, loaders
   if (entry && entry.until > Date.now()) return entry.result;
   for (const [k, v] of caches) if (v.until <= now) caches.delete(k);
   const current = {until: Infinity, result: Promise.resolve() as Promise<unknown>};
-  const ttl = ['sentiment', 'sentiment/pools', 'industry/detail'].includes(source) ? 60000 : 300000;
+  const ttl = ['sentiment', 'sentiment/pools', 'sentiment/feedback', 'sentiment/ladder', 'industry/detail']
+    .includes(source) ? 60000 : 300000;
   current.result = Promise.resolve().then(() => loaders.get(source)!(params)).then(data => {
     const partial = source === 'sentiment/history' && (data as {warnings?: string[]})?.warnings?.length;
     current.until = partial ? 0 : Date.now() + ttl;
@@ -58,8 +71,9 @@ function refresh(source: string, params: URLSearchParams, caches: Cache, loaders
   return current.result;
 }
 
-export function createServer(loaders: Loaders = defaultSources(), options: ServerOptions = {}) {
+export function createServer(loaders?: Loaders, options: ServerOptions = {}) {
   const caches: Cache = new Map();
+  const sources = loaders ?? defaultSources(caches);
   const distRoot = path.resolve(options.dist ?? path.join(import.meta.dirname, '..', 'dist'));
   return http.createServer(async (req, res) => {
     const send = (status: number, body: string | Buffer, type = 'text/plain') => {
@@ -88,7 +102,7 @@ export function createServer(loaders: Loaders = defaultSources(), options: Serve
       }
       return send(404, 'Not found');
     }
-    if (req.method === 'POST' && name.startsWith('api/') && loaders.has(name.slice(4))) {
+    if (req.method === 'POST' && name.startsWith('api/') && sources.has(name.slice(4))) {
       if (req.headers.origin !== 'http://' + host || req.headers['x-market-action'] !== 'sync')
         return send(403, 'Forbidden');
       try {
@@ -97,13 +111,16 @@ export function createServer(loaders: Loaders = defaultSources(), options: Serve
         if (source === 'industry/detail') {
           if (params.size !== 1 || !/^ti\d{6}$/.test(params.get('code') ?? ''))
             return send(400, JSON.stringify({error: '行业代码无效。'}), 'application/json');
+        } else if (source === 'sentiment/feedback') {
+          if (params.size !== 1 || !validDate(params.get('date') ?? ''))
+            return send(400, JSON.stringify({error: '反馈交易日无效。'}), 'application/json');
         } else if (source === 'sentiment/pools') {
           if (params.size !== 2 || !validDate(params.get('date') ?? '') ||
               !['up', 'down', 'break'].includes(params.get('kind') ?? ''))
             return send(400, JSON.stringify({error: '交易日或股票池无效。'}), 'application/json');
         } else if (params.size) return send(400, JSON.stringify({error: '请求参数无效。'}), 'application/json');
         params.sort();
-        const data = await refresh(source, params, caches, loaders);
+        const data = await refresh(source, params, caches, sources);
         send(200, JSON.stringify(data), 'application/json');
       } catch (error) {
         // Only expose our Chinese error messages. Never relay request headers or raw API responses.

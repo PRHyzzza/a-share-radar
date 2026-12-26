@@ -14,4 +14,5 @@ export interface IndustryDetail {
   total: number;
   median: number | null;
   concentration: number | null;
+  marketShare: number | null;
 }

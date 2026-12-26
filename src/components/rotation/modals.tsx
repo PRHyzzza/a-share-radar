@@ -1,4 +1,5 @@
 import * as Rotation from '../../shared/rotation.ts';
+import * as Volume from '../../shared/volume.ts';
 import {circle, colors, line, rect, svg} from '../../lib/charts.ts';
 import {codeText, pct, signed, sourceLabels} from '../../lib/format.ts';
 import {Chip} from '../Chip.tsx';
@@ -22,6 +23,11 @@ export function HelpContent() {
       <p>横轴 =（标的的 20 日价格比 ÷ 基准的 20 日价格比 − 1）× 100%。价格比为当日收盘价除以 20 个交易日前的收盘价。</p>
       <p>纵轴 = 标的的 5 日涨跌幅 − 基准的 5 日涨跌幅，单位为百分点。两个轴上等于零的点分别归入右侧和上方。位移按横纵坐标差的欧氏距离计算。</p>
       <p>指数卡片的虚线是 60 日收盘均线。偏离 =（收盘价 ÷ 60 日均价 − 1）× 100%。点击卡片可切换基准。</p>
+      <h3>行业量价</h3>
+      <p>成交额取同花顺 ETF 与行业指数批量日 K 的原始成交额（元），按交易日与收盘价对齐。ETF 的成交额为对应 ETF 自身成交额，不代表行业整体成交额；行业指数使用该指数的日线成交额。</p>
+      <p>20 日额比 = 当日成交额 ÷ 此前 20 个交易日日均成交额（不含当日）。近 5 日成交额变化 =（含当日的近 5 个交易日合计 ÷ 此前 5 个交易日合计 − 1）× 100%。任一日缺数或分母 ≤ 0 时留空。</p>
+      <p>{`量价信号（仅用截至当日的价格与成交额）：放量突破 = 20 日额比 ≥ ${Volume.expansionThreshold} 且收盘价高于此前 20 个交易日最高收盘价；缩量回调 = 20 日额比 ≤ ${Volume.contractionThreshold} 且收盘价低于前一交易日；量价背离 = 20 日额比 ≥ ${Volume.expansionThreshold} 且收跌，或 20 日额比 ≤ ${Volume.contractionThreshold} 且收涨。其余情况为空。`}</p>
+      <p>旧缓存、腾讯日线与 CSV 不含成交额，相关字段留空，不填补；空值、负数与 NaN 视为缺失，零保留。</p>
       <details>
         <summary>查看观察池与代理 ETF</summary>
         <p>ETF 观察池中，每个行业用一只 ETF 近似代表。白酒采用酒类 ETF，持仓范围可能更广。不同主题成分可能重叠。</p>
@@ -44,6 +50,7 @@ interface DetailProps {
 
 export function DetailContent({row, snap, data, base, source, t, span}: DetailProps) {
   const trail = Rotation.trajectory(data, base, row.code, t);
+  const isEtf = !data.sectorNames;
   const windowPoints = Array.from({length: 21}, (_, i) => trail.points[t - 20 + i] ?? null);
   const windowDates = Array.from({length: 21}, (_, i) => data.dates[t - 20 + i] ?? '');
   const values = windowPoints.map(p => p ? p.x : null);
@@ -108,6 +115,14 @@ export function DetailContent({row, snap, data, base, source, t, span}: DetailPr
       {pair('动量（百分点）', signed(row.prev.y), signed(row.y))}
       <div className="pair"><span>最近进入</span><b>{row.entered} · 连续 {row.streak} 个交易日</b></div>
       <div className="pair"><span>区间往返（{Rotation.periods[span]}）</span><b>{row.roundTrips} 次 · 切换 {row.switches} 次</b></div>
+      <div className="pair"><span>当日成交额（{isEtf ? 'ETF 自身' : '行业指数'}）</span><b>{Volume.formatTurnover(row.turnover)}</b></div>
+      <div className="pair"><span>20 日额比</span><b>{Volume.formatAmountRatio(row.amountRatio)}</b></div>
+      <div className="pair"><span>近 5 日成交额变化</span><b>{Volume.formatAmountChange(row.amountChange)}</b></div>
+      <div className="pair"><span>量价信号</span><b>{row.volumeSignal ?? Volume.emptyText}</b></div>
+      <p className="note">
+        {isEtf ? 'ETF 成交额独立标注：仅指该行业对应 ETF 自身的日成交额，不代表行业整体成交额。' : '成交额为同花顺行业指数日线的原始成交额。'}
+        {data.turnovers ? '' : '当前数据未包含成交额，相关字段留空，不填补。'}
+      </p>
       <h3>逐日象限轨迹</h3>
       <div style={{display: 'flex', gap: 2, margin: '8px 0 5px'}}>{strip}</div>
       <div style={{display: 'flex', justifyContent: 'space-between', gap: 8, fontSize: 12, color: 'var(--muted)'}}>
@@ -119,6 +134,11 @@ export function DetailContent({row, snap, data, base, source, t, span}: DetailPr
       <h3>近 20 个交易日的相对强度</h3>
       <div dangerouslySetInnerHTML={{__html: plotSvg}} />
       <p className="note">虚线为零线，空心点对应 {snap.earlier}。{row.code === 'sh512690' ? '白酒使用酒类 ETF 作为近似代表。' : ''}{source === 'demo' ? '当前为模拟序列。' : ''}{hasGap ? '缺失交易日使折线断开。' : ''}</p>
+      <h3>量价指标口径</h3>
+      <p className="note">成交额取同日日 K 的原始成交额（元）；空值、NaN、负数视为缺失并留空，零保留。{isEtf ? 'ETF 行只统计对应 ETF 自身的成交额，与行业整体成交额无关。' : '行业指数行统计该行业指数日线的成交额。'}</p>
+      <p className="note">20 日额比 = 当日成交额 ÷ 此前 20 个交易日日均成交额（不含当日）；此前 20 日任一日缺数或日均 ≤ 0 时为空。</p>
+      <p className="note">近 5 日成交额变化 =（含当日的近 5 个交易日合计 ÷ 此前 5 个交易日合计 − 1）× 100%；10 个交易日内任一日缺数或此前 5 日合计 ≤ 0 时为空。</p>
+      <p className="note">{`量价信号只使用截至当日的收盘价与成交额：放量突破 = 20 日额比 ≥ ${Volume.expansionThreshold} 且收盘价高于此前 20 个交易日最高收盘价；缩量回调 = 20 日额比 ≤ ${Volume.contractionThreshold} 且收盘价低于前一交易日；量价背离 = 20 日额比 ≥ ${Volume.expansionThreshold} 且收盘价低于前一交易日（放量下跌），或 20 日额比 ≤ ${Volume.contractionThreshold} 且收盘价高于前一交易日（缩量上涨）。其余情况（含平盘、额比介于 ${Volume.contractionThreshold} 与 ${Volume.expansionThreshold} 之间、放量上涨但未突破）为空。`}</p>
     </>
   );
 }

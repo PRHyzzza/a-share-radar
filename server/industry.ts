@@ -5,6 +5,8 @@ import type {MarketSnapshot} from '../src/shared/types.ts';
 
 export interface Tape {
   market: MarketSnapshot;
+  previous?: string;
+  beforePrevious?: string;
   quotes: Map<string, Pick<Member, 'change' | 'turnover'>>;
 }
 
@@ -45,6 +47,8 @@ export async function industryDetail(key: string, code: string, tape: () => Prom
     date: market.date, timestamp: market.timestamp, verified: market.calendarVerified !== false, members,
     total, up: changes.filter(v => v > 0).length,
     median: total ? (changes[mid] + changes[Math.floor((total - 1) / 2)]) / 2 : null,
-    concentration: amount ? members.slice(0, 5).reduce((sum, m) => sum + m.turnover!, 0) / amount : null
+    concentration: amount ? members.slice(0, 5).reduce((sum, m) => sum + m.turnover!, 0) / amount : null,
+    marketShare: market.calendarVerified && market.turnover && amount <= market.turnover &&
+      members.every(m => m.turnover !== null) ? amount / market.turnover : null
   };
 }

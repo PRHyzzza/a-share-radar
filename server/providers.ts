@@ -1,5 +1,6 @@
 import * as R from '../src/shared/rotation.ts';
-import type {MarketData, RawSeries} from '../src/shared/types.ts';
+import {cleanTurnover} from '../src/shared/volume.ts';
+import type {MarketData, RawSeries, RawTurnovers} from '../src/shared/types.ts';
 
 const DAY = 86400000;
 
@@ -47,14 +48,22 @@ async function request(url: string, headers: Record<string, string>, signal: Abo
   }
 }
 
-function normalize(rows: [string, number][], end: number): Record<string, number> {
-  const result: Record<string, number> = {};
-  for (const [day, price] of rows) {
-    if (!R.validDate(day) || !Number.isFinite(price) || price <= 0 || Object.hasOwn(result, day))
+type BarRow = [day: string, price: number, turnover?: unknown];
+
+// Turnover comes from the same daily K bar as the close. Missing, NaN,
+// negative or non-numeric values become null; zero is kept.
+function normalize(rows: BarRow[], end: number):
+  {prices: Record<string, number>; turnovers: Record<string, number | null>} {
+  const prices: Record<string, number> = {}, turnovers: Record<string, number | null> = {};
+  for (const [day, price, turnover] of rows) {
+    if (!R.validDate(day) || !Number.isFinite(price) || price <= 0 || Object.hasOwn(prices, day))
       throw Error('行情中有异常日期、重复记录或无效价格。');
-    if (day <= shDate(end)) result[day] = price;
+    if (day <= shDate(end)) {
+      prices[day] = price;
+      turnovers[day] = cleanTurnover(turnover);
+    }
   }
-  return result;
+  return {prices, turnovers};
 }
 
 export async function fuyaoData(key: string, path: string, params: Record<string, string>, kind: string,
@@ -82,7 +91,7 @@ export async function fuyaoData(key: string, path: string, params: Record<string
 export async function fuyao(key: string, get: GetJson = request, now: number = Date.now(),
   options: {sectorNames?: Record<string, string>; calendar?: string[]} = {}): Promise<MarketData> {
   if (!key) throw Error('未配置 FUYAO_API_KEY，请在项目目录的 .env 文件中填写后重启服务。');
-  const series: RawSeries = {}, {start, end} = windowAt(now);
+  const series: RawSeries = {}, turnoverSeries: RawTurnovers = {}, {start, end} = windowAt(now);
   const {sectorNames, calendar} = options;
   const signal = AbortSignal.timeout(sectorNames ? 55000 : 25000);
   const groups: [string, string[]][] = sectorNames
@@ -104,19 +113,22 @@ export async function fuyao(key: string, get: GetJson = request, now: number = D
         if (!Array.isArray(group?.item) || !group.item.length) {
           if (sectorNames?.[code] && (!group || Array.isArray(group.item))) {
             series[code] = {};
+            turnoverSeries[code] = {};
             continue;
           }
           throw Error((R.names[code] ?? '行业指数') + '（' + ticker(code) + '）缺少日线，未替换当前数据。');
         }
-        series[code] = normalize(group.item.map((bar: any) => {
+        const parsed = normalize(group.item.map((bar: any) => {
           if (!Number.isSafeInteger(bar?.date_ms) || bar.date_ms < start || bar.date_ms > end)
             throw Error('日线时间无效或超出请求范围。');
-          return [shDate(bar.date_ms), bar.close_price] as [string, number];
+          return [shDate(bar.date_ms), bar.close_price, bar.turnover] as BarRow;
         }), end);
+        series[code] = parsed.prices;
+        turnoverSeries[code] = parsed.turnovers;
       }
     }
   }
-  const data = R.align(series, calendar, sectorNames);
+  const data = R.align(series, calendar, sectorNames, turnoverSeries);
   if (sectorNames && !Object.keys(sectorNames).some(c => Object.keys(series[c]).length))
     throw Error('行业指数尚无可用日线，未替换当前数据。');
   return data;
@@ -170,7 +182,8 @@ export async function tencent(get: GetJson = request, now: number = Date.now()):
       const group = body.data?.[c];
       const rows = group?.qfqday?.length ? group.qfqday : group?.day;
       if (!rows?.length) throw Error(R.names[c] + ' 暂无日线，未替换当前数据。');
-      series[c] = normalize(rows.map((r: any[]) => [r[0], Number(r[2])]), end);
+      // Tencent daily lines carry no turnover; leave it unavailable instead of guessing.
+      series[c] = normalize(rows.map((r: any[]) => [r[0], Number(r[2])] as BarRow), end).prices;
     }
   }
   try { await Promise.all(Array.from({length: 4}, worker)); }

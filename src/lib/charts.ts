@@ -106,10 +106,11 @@ function place(p: {x: number; y: number; r: number}, width: number, height: numb
 
 export interface PlotOptions {
   trace?: boolean;
+  bubbles?: boolean;
   filter?: number | null;
 }
 
-export function plot(snap: Snapshot, w: number, h: number, {trace = true, filter = null}: PlotOptions = {}) {
+export function plot(snap: Snapshot, w: number, h: number, {trace = true, filter = null, bubbles = false}: PlotOptions = {}) {
   const small = w < 600, slim = w < 420;
   const left = slim ? 40 : small ? 53 : 64, right = w - (small ? 8 : 15), top = 7, bottom = h - (small ? 43 : 52);
   const cx = (left + right) / 2, cy = (top + bottom) / 2, rw = right - cx, rh = bottom - cy;
@@ -118,9 +119,13 @@ export function plot(snap: Snapshot, w: number, h: number, {trace = true, filter
   const sx = scale(Math.max(1, ...measured.map(p => Math.abs(p.x))), slim ? 2 : 3);
   const sy = scale(Math.max(1, ...measured.map(p => Math.abs(p.y))), 4);
   const toScreen = (p: XY): XY => ({x: cx + rw * p.x / sx.extent, y: cy - rh * p.y / sy.extent});
+  const maxAmount = bubbles ? Math.max(1, ...snap.rows.map(row => row.turnover ?? 0)) : 1;
   const positions: Measured[] = snap.rows.map(item => {
     const prominent = shown.includes(item);
-    return {...toScreen(item), r: prominent ? (small ? 5.7 : 7.4) : (small ? 4.1 : 5), item, prominent, prev: toScreen(item.prev)};
+    // Keep small symbols clickable. Within the current pool area grows with turnover.
+    const r = bubbles ? Math.sqrt(18 + (small ? 135 : 265) * (item.turnover ?? 0) / maxAmount)
+      : prominent ? (small ? 5.7 : 7.4) : (small ? 4.1 : 5);
+    return {...toScreen(item), r, item, prominent, prev: toScreen(item.prev)};
   });
   let base = '', grid = '', captions = '', paths = '', dots = '', labels = '';
   const boxes: Box[] = [], segments: [XY, XY][] = [];
@@ -171,9 +176,11 @@ export function plot(snap: Snapshot, w: number, h: number, {trace = true, filter
     const width = size * item.name.length + 5;
     const dim = filter !== null && item.q !== filter;
     const attrs = ' data-code="' + escapeXml(item.code) + '" opacity="' + (dim ? .12 : 1) + '"';
+    const opacity = !bubbles ? 1 : item.amountRatio == null ? .28 : .32 + .34 * Math.min(item.amountRatio, 2);
+    const fill = bubbles && item.turnover == null ? '#8996a9' : color;
     dots += '<g class="sector" role="button" tabindex="0" aria-label="' + escapeXml(item.name) + '，' + groups[item.q] + '"' + attrs + '>' +
       circle(x, y, Math.max(r + 5, 10), color, 'class="ring" opacity="0" pointer-events="none"') +
-      circle(x, y, r, color, 'stroke="white" stroke-width="' + (prominent ? 1.9 : 1.45) + '"') +
+      circle(x, y, r, fill, 'fill-opacity="' + opacity + '" stroke="white" stroke-width="' + (prominent ? 1.9 : 1.45) + '"') +
       '</g>';
     if (positions.length > 24 && dim && !prominent) continue;
     if (labelsLeft-- <= 0) continue;

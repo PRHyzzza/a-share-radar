@@ -1,10 +1,12 @@
 import {Chip} from '../Chip.tsx';
 import {cls, codeText, previousLabel, signed} from '../../lib/format.ts';
+import {formatAmountRatio, formatTurnover} from '../../shared/volume.ts';
 import type {RotationRow, SortKey, Span} from '../../shared/types.ts';
 
 const fields: [SortKey, string][] = [
   ['name', '行业 / 代码'], ['q', '当前象限'], ['prev', '对比象限'],
-  ['x', '相对强度 (%)'], ['y', '动量 (百分点)'], ['distance', '位移']
+  ['x', '相对强度 (%)'], ['y', '动量 (百分点)'], ['distance', '位移'],
+  ['turnover', '成交额 (亿元)'], ['amountRatio', '20日额比']
 ];
 
 interface Props {
@@ -49,9 +51,11 @@ export function TableView({rows, span, movedOnly, sort, descending, onAll, onCha
                 <td className={cls(r.x)}>{signed(r.x)}</td>
                 <td className={cls(r.y)}>{signed(r.y)}</td>
                 <td>{r.distance.toFixed(2)}</td>
+                <td>{formatTurnover(r.turnover)}</td>
+                <td>{formatAmountRatio(r.amountRatio)}</td>
               </tr>
             )) : (
-              <tr><td colSpan={6}><div className="empty">没有匹配的行业，请调整筛选条件</div></td></tr>
+              <tr><td colSpan={fields.length}><div className="empty">没有匹配的行业，请调整筛选条件</div></td></tr>
             )}
           </tbody>
         </table>

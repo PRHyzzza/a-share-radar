@@ -1,7 +1,8 @@
 // The calculation layer has no DOM or network dependencies.
 // It is shared by the browser app and the local Node.js server.
+import {cleanTurnover, volumeStats} from './volume.ts';
 import type {
-  IndexStats, MarketData, MissingSymbol, Point, RawSeries, RotationRow, Snapshot, TrailPoint, Trajectory
+  IndexStats, MarketData, MissingSymbol, Point, RawSeries, RawTurnovers, RotationRow, Snapshot, TrailPoint, Trajectory
 } from './types.ts';
 
 export const sectors: Record<string, string> = {
@@ -61,7 +62,8 @@ export function symbolFor(raw: string, sectorNames?: Record<string, string>): st
 // day; prices missing on any axis day become null instead of shortening the
 // axis for every other symbol. Only leading benchmark days before every
 // loaded industry has started are trimmed.
-export function align(series: RawSeries, calendar?: string[], sectorNames?: Record<string, string>): MarketData {
+export function align(series: RawSeries, calendar?: string[], sectorNames?: Record<string, string>,
+  rawTurnovers?: RawTurnovers): MarketData {
   if (!series[baseCode]) throw Error('缺少基准沪深300（000300）的日线。');
   const pool = sectorNames ?? sectors;
   const codes = recognizedCodes(sectorNames).filter(code => Object.hasOwn(series, code));
@@ -105,7 +107,24 @@ export function align(series: RawSeries, calendar?: string[], sectorNames?: Reco
       return value;
     });
   }
-  return sectorNames ? {dates, prices, sectorNames} : {dates, prices};
+  // Optional turnover is aligned by date exactly like prices. Invalid values
+  // (missing, NaN, negative, non-number) stay null; zero is kept. When no
+  // aligned value is available at all, the property is omitted so legacy or
+  // non-turnover sources never carry fabricated data.
+  let turnovers: Record<string, (number | null)[]> | undefined;
+  if (rawTurnovers) {
+    const aligned: Record<string, (number | null)[]> = {};
+    let hasAny = false;
+    for (const c of codes) {
+      const raw = rawTurnovers[c];
+      aligned[c] = dates.map(day => cleanTurnover(raw?.[day]));
+      if (aligned[c].some(value => value !== null)) hasAny = true;
+    }
+    if (hasAny) turnovers = aligned;
+  }
+  const data: MarketData = sectorNames ? {dates, prices, sectorNames} : {dates, prices};
+  if (turnovers) data.turnovers = turnovers;
+  return data;
 }
 
 export function fromCSV(text: string, calendar?: string[], sectorNames?: Record<string, string>): MarketData {
@@ -231,7 +250,8 @@ export function snapshot(data: MarketData, base: string, t: number, span: number
     rows.push({
       name, code, ...now, prev, moved: prev.q !== now.q,
       distance: Math.hypot(now.x - prev.x, now.y - prev.y),
-      entered: entered ?? data.dates[t], streak: streak || 1, roundTrips, switches
+      entered: entered ?? data.dates[t], streak: streak || 1, roundTrips, switches,
+      ...volumeStats(asset, data.turnovers?.[code], t)
     });
   }
   const movers = rows.filter(r => r.moved).sort((a, b) => b.distance - a.distance);

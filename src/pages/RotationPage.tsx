@@ -1,7 +1,7 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import type {ChangeEvent} from 'react';
 import * as Rotation from '../shared/rotation.ts';
-import {createDemo} from '../shared/demo.ts';
+import {createDemoMarket} from '../shared/demo.ts';
 import type {MarketData, SortKey, SourceKey, Span} from '../shared/types.ts';
 import {IndustryMembers} from '../components/rotation/IndustryMembers.tsx';
 import {TopBar} from '../components/TopBar.tsx';
@@ -46,6 +46,9 @@ function readCache(pool?: SourceKey): StoredCache | null {
       if (!Object.values(prices).every(p => Array.isArray(p) && p.length === dates.length &&
           p.every(v => v === null || (Number.isFinite(v) && v > 0)))) return null;
       if (legacy) stored.data.calendarVerified = false;
+      const amounts = stored.data.turnovers;
+      if (amounts && !Object.values(amounts).every(list => Array.isArray(list) && list.length === dates.length &&
+          list.every(v => v === null || (Number.isFinite(v) && v >= 0)))) delete stored.data.turnovers;
       return stored;
     }
   } catch { /* ignore a broken or unavailable cache */ }
@@ -54,7 +57,7 @@ function readCache(pool?: SourceKey): StoredCache | null {
 
 function loadInitial(): {data: MarketData; source: SourceKey} {
   const cached = readCache();
-  return cached ? {data: cached.data, source: cached.key} : {data: createDemo(), source: 'demo'};
+  return cached ? {data: cached.data, source: cached.key} : {data: createDemoMarket(), source: 'demo'};
 }
 
 export function RotationPage() {
@@ -67,6 +70,7 @@ export function RotationPage() {
   const [span, setSpan] = useState<Span>(5);
   const [base, setBase] = useState(Rotation.baseCode);
   const [trace, setTrace] = useState(true);
+  const [useBubbles, setUseBubbles] = useState(false);
   const [table, setTable] = useState(() => location.hash === '#rows');
   const [filter, setFilter] = useState<number | null>(null);
   const [movedOnly, setMovedOnly] = useState(false);
@@ -84,6 +88,8 @@ export function RotationPage() {
   const fileRef = useRef<HTMLInputElement>(null);
 
   const snap = useMemo(() => Rotation.snapshot(data, base, t, span), [data, base, t, span]);
+  const hasAmounts = snap.rows.some(r => r.turnover != null);
+  const bubbles = useBubbles && hasAmounts;
   const rows = useMemo(
     () => table ? visibleRows(snap, {filter, movedOnly, query, sort, descending}) : [],
     [table, snap, filter, movedOnly, query, sort, descending]
@@ -91,7 +97,7 @@ export function RotationPage() {
   const benchmarks = useMemo(() => Object.keys(Rotation.indices).filter(k => data.prices[k]), [data]);
   const title = table ? '行业明细' : '行业轮动象限图';
   const note = source === 'demo'
-    ? '示例数据 · 点位据参考图近似复原，历史轨迹与指数曲线为模拟'
+    ? '示例数据 · 点位据参考图近似复原，历史轨迹、指数曲线与成交额均为模拟'
     : sourceLabels[source] + ' · 数据截至 ' + data.dates.at(-1) +
       (data.calendarVerified ? ' · 同花顺交易日历' : ' · 按沪深300日期对齐，交易日历未核验');
 
@@ -179,7 +185,7 @@ export function RotationPage() {
       setBase(Rotation.baseCode);
       setSpan(5);
       setTrace(true);
-      setMarket(createDemo(), 'demo');
+      setMarket(createDemoMarket(), 'demo');
     } else if (key === 'csv') {
       fileRef.current?.click();
     } else {
@@ -228,7 +234,7 @@ export function RotationPage() {
 
   function onExport() {
     if (table) downloadDetailCsv(snap, rows, source, base);
-    else exportPng({data, snap, source, base, t, span, trace, filter}, notify);
+    else exportPng({data, snap, source, base, t, span, trace, filter, bubbles}, notify);
   }
 
   const detail = modal?.kind === 'detail' ? snap.rows.find(r => r.code === modal.code) : undefined;
@@ -303,6 +309,10 @@ export function RotationPage() {
               </div>
               {!table && (
                 <div className="chart-tools">
+                  {hasAmounts && <label className="toggle">
+                    <input type="checkbox" id="bubbles" checked={bubbles} onChange={e => setUseBubbles(e.target.checked)}/>
+                    <span></span>量价气泡
+                  </label>}
                   <label className="toggle">
                     <input type="checkbox" id="trace" checked={trace} onChange={e => setTrace(e.target.checked)}/><span></span>轮动轨迹
                   </label>
@@ -320,9 +330,14 @@ export function RotationPage() {
               )}
             </div>
             {!table && (
-              <QuadrantChart snap={snap} span={span} trace={trace} filter={filter} focusCode={focusCode}
+              <QuadrantChart snap={snap} span={span} trace={trace} bubbles={bubbles} filter={filter} focusCode={focusCode}
                 onFocusCode={setFocusCode} onSelect={openDetail}/>
             )}
+            {!table && bubbles && <div className="bubble-key">
+              <span>大小 · {data.sectorNames ? '行业指数' : 'ETF'}成交额</span>
+              <span>深浅 · 对比前 20 日均额</span>
+              <span><i/><i/><i/> 0.5 / 1 / 2 倍及以上</span>
+            </div>}
             <div id="summary" className="summary" aria-label="按象限筛选行业">
               {Rotation.groups.map((name, q) => (
                 <button key={q} style={paletteStyle(q)} className={q === filter ? 'active' : ''} aria-pressed={q === filter}

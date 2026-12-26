@@ -1,0 +1,78 @@
+.yf-card{margin:0 0 18px;padding:18px 24px}
+.yf-heading{display:flex;align-items:center;min-height:32px}
+.yf-toggle{width:100%;justify-content:flex-start;gap:8px;text-align:left;white-space:normal;padding:0;border-radius:6px}
+.yf-chevron{display:inline-flex;align-items:center;color:#64748b;transition:transform .18s}
+.yf-toggle[aria-expanded="true"] .yf-chevron{transform:rotate(180deg)}
+.yf-title{font-size:18px;letter-spacing:-.35px;font-weight:650;line-height:1.5;color:var(--ink)}
+.yf-toggle:hover:not(:disabled) .yf-title{color:var(--blue)}
+.yf-meta{margin-left:auto;font-size:13px;color:var(--muted);font-weight:400;text-align:right}
+.yf-body{margin-top:14px}
+.yf-demo,.yf-warnings{background:#fff6e4;border:1px solid #f7e3b9;color:#8d5815;padding:8px 12px;border-radius:8px;font-size:13px;margin-bottom:12px}
+.yf-warnings p+p{margin-top:4px}
+.yf-toolbar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:12px}
+.yf-toolbar .yf-tabs{flex-shrink:0}
+.yf-toolbar .yf-tabs button{padding:5px 16px}
+.yf-summary{font-size:13px;color:var(--muted)}
+.yf-panel{min-width:0}
+.yf-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-bottom:14px}
+.yf-stat{border:1px solid var(--line);background:#f9fafd;border-radius:10px;padding:12px 14px;display:flex;flex-direction:column;gap:3px;min-width:0}
+.yf-stat span{font-size:13px;font-weight:500;color:#58677e}
+.yf-stat b{font-size:clamp(21px,2vw,27px);font-weight:650;line-height:1.35;color:var(--ink)}
+.yf-stat b.up{color:var(--up)}
+.yf-stat b.down{color:var(--down)}
+.yf-stat em{font-style:normal;font-size:12px;color:var(--muted)}
+.yf-scroll{overflow-x:auto;border:1px solid var(--line);border-radius:10px;-webkit-overflow-scrolling:touch}
+.yf-table{min-width:560px;white-space:nowrap}
+.yf-table th,.yf-table td{padding:10px 12px;font-size:13px}
+.yf-table th{font-size:12px;font-weight:500}
+.yf-table th:first-child,.yf-table td:first-child{padding-left:14px;position:sticky;left:0;z-index:1;text-align:left;box-shadow:1px 0 0 #edf0f6}
+.yf-table th:last-child,.yf-table td:last-child{padding-right:14px}
+.yf-table th:first-child{background:#f7f9fc}
+.yf-table td:first-child{background:#fff}
+.yf-table tbody tr{cursor:default}
+.yf-table tbody tr:hover td:first-child{background:#f7faff}
+.yf-table td.up{color:var(--up)}
+.yf-table td.down{color:var(--down)}
+.yf-stock b{display:block;font-size:14px;font-weight:600;color:var(--ink);line-height:1.4}
+.yf-stock small{display:block;font-size:11px;font-weight:400;color:#8995a9;letter-spacing:.3px}
+.yf-state{min-height:176px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;text-align:center;color:var(--muted);background:#f7f9fc;border-radius:9px;padding:22px;font-size:13px}
+.yf-unavailable{color:#8d5815;background:#fff9ee}
+.yf-loading:before{content:'';width:20px;height:20px;border-radius:50%;border:2px solid #d5deee;border-top-color:var(--blue);animation:yf-spin .8s linear infinite}
+@keyframes yf-spin{to{transform:rotate(360deg)}}
+.yf-error p{color:#b7581c;max-width:90%}
+.yf-retry{background:#edf3ff;color:var(--blue);border-radius:8px;padding:8px 16px;font-size:13px}
+.yf-note{margin-top:10px;font-size:12px;color:#818ca0}
+@media(max-width:900px){
+  .yf-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:620px){
+  .yf-card{margin-bottom:12px;padding:14px}
+  .yf-title{font-size:16px}
+  .yf-meta{font-size:11px}
+  .yf-body{margin-top:11px}
+  .yf-demo,.yf-warnings{padding:7px 10px;font-size:12px;margin-bottom:10px}
+  .yf-toolbar{gap:8px;margin-bottom:10px}
+  .yf-toolbar .yf-tabs button{padding:5px 12px}
+  .yf-summary{font-size:11px}
+  .yf-metrics{gap:8px;margin-bottom:10px}
+  .yf-stat{padding:10px 11px}
+  .yf-stat span{font-size:12px}
+  .yf-stat b{font-size:20px}
+  .yf-stat em{font-size:11px}
+  .yf-table th,.yf-table td{padding:9px 10px;font-size:12px}
+  .yf-table th{font-size:11px}
+  .yf-table th:first-child,.yf-table td:first-child{padding-left:12px}
+  .yf-table th:last-child,.yf-table td:last-child{padding-right:12px}
+  .yf-stock b{font-size:13px}
+  .yf-state{min-height:150px;padding:18px;font-size:12px}
+  .yf-note{font-size:11px}
+}
+@media(max-width:400px){
+  .yf-stat{padding:9px 10px}
+  .yf-stat span{font-size:11px}
+  .yf-stat b{font-size:18px}
+}
+@media(prefers-reduced-motion:reduce){
+  .yf-loading:before{animation:none}
+  .yf-chevron{transition:none}
+}

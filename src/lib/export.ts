@@ -17,10 +17,14 @@ export function download(blob: Blob, name: string) {
 
 export function downloadDetailCsv(snap: Snapshot, rows: RotationRow[], source: SourceKey, base: string) {
   const nameCell = (name: string) => '"' + (/^[=+@-]/.test(name) ? "'" : '') + name.replaceAll('"', '""') + '"';
-  const csv = ['日期,比较日,数据源,基准,行业,代码,当前象限,比较日象限,相对强度(%),动量(百分点),位移,连续起始日,连续天数,往返次数,切换次数',
+  // Missing volume values stay blank in the CSV instead of being filled in.
+  const num = (value: number | null, digits: number) =>
+    typeof value === 'number' && Number.isFinite(value) ? value.toFixed(digits) : '';
+  const csv = ['日期,比较日,数据源,基准,行业,代码,当前象限,比较日象限,相对强度(%),动量(百分点),位移,连续起始日,连续天数,往返次数,切换次数,成交额(元),20日额比,近5日成交额变化(%),量价信号',
     ...rows.map(r => [snap.date, snap.earlier, sourceLabels[source], Rotation.names[base], nameCell(r.name), codeText(r.code),
       Rotation.groups[r.q], Rotation.groups[r.prev.q], r.x.toFixed(4), r.y.toFixed(4), r.distance.toFixed(4),
-      r.entered, r.streak, r.roundTrips, r.switches].join(','))];
+      r.entered, r.streak, r.roundTrips, r.switches,
+      num(r.turnover, 2), num(r.amountRatio, 4), num(r.amountChange, 4), r.volumeSignal ?? ''].join(','))];
   download(new Blob([BOM + csv.join('\r\n')], {type: 'text/csv;charset=utf-8'}),
     '行业明细_' + sourceLabels[source] + '_' + snap.date + '.csv');
 }
@@ -41,16 +45,17 @@ export interface PngOptions {
   span: Span;
   trace: boolean;
   filter: number | null;
+  bubbles?: boolean;
 }
 
-export async function exportPng({data, snap, source, base, t, span, trace, filter}: PngOptions,
+export async function exportPng({data, snap, source, base, t, span, trace, filter, bubbles}: PngOptions,
   onError: (message: string) => void) {
   const W = 1180, H = 1080;
   let page = rect(0, 0, W, H, '#fff') +
     text(51, 66, '行业轮动象限图', 32, '#172237', 700, 'start') +
     text(1128, 63, '见微   /   ' + sourceLabels[source] + '    ' + snap.date, 17, '#50617b', 500, 'end') +
     text(52, 104, `${snap.rows.length} 个${source === 'industry' ? '行业指数' : '行业 ETF'}    ·    相对${Rotation.names[base]}    ·    ${snap.earlier} 至 ${snap.date}${trace ? '    ·    箭头标注跨象限位移前 6 名' : ''}`, 17, '#62728a', 400, 'start') +
-    '<g transform="translate(27 124)">' + plot(snap, 1118, 601, {trace, filter}) + '</g>';
+    '<g transform="translate(27 124)">' + plot(snap, 1118, 601, {trace, filter, bubbles}) + '</g>';
   Rotation.groups.forEach((g, i) => {
     const x = 51 + i * 274;
     page += rect(x, 750, 257, 66, colors[i].wash, 11) + circle(x + 24, 783, 6, colors[i].dot) +

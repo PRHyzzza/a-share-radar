@@ -55,7 +55,8 @@ export function IndustryMembers({code, closeDate}: {code: string; closeDate: str
           <span>中位涨幅<b>{detail.median == null ? '—' : pct(detail.median)}</b></span>
           <span>涨停家数<b>{limits ? count : issue || !detail.verified ? '—' : '…'}</b></span>
         </div>
-        <p>共 {detail.members.length} 只 · 成交额前五占比 {detail.concentration == null ? '—' : (detail.concentration * 100).toFixed(1) + '%'}</p>
+        <p>共 {detail.members.length} 只 · 成交额前五占比 {detail.concentration == null ? '—' : (detail.concentration * 100).toFixed(1) + '%'}
+          {' · '}成分股成交额占全 A {detail.marketShare == null ? '—' : (detail.marketShare * 100).toFixed(2) + '%'}</p>
         <table aria-label="成分股成交额排名">
           <thead><tr><th>名称 / 代码</th><th>涨跌幅</th><th>成交额（亿）</th></tr></thead>
           <tbody>{detail.members.slice(0, all ? undefined : 5).map(m => (

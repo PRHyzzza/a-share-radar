@@ -1,6 +1,7 @@
 // Approximate coordinates read from the supplied illustration. Neither these
 // coordinates nor the interpolated price histories are historical market quotes.
 import {baseCode, indices, sectors} from './rotation.ts';
+import type {MarketData} from './types.ts';
 
 // x, y, x five sessions earlier, y five sessions earlier
 const anchors: Record<string, [number, number, number, number]> = {
@@ -60,4 +61,48 @@ export function createDemo(): {dates: string[]; prices: Record<string, number[]>
     });
   });
   return {dates, prices};
+}
+
+// Simulated daily turnover (成交额, yuan) with its own fixed seed. It never
+// touches the price generator above, so existing simulated prices are
+// unchanged by construction. Values are deterministic for a given `dates`
+// axis and always finite, non-negative integers.
+export function demoTurnovers(dates: readonly string[]): Record<string, number[]> {
+  let seed = 20261208;
+  function noise() {
+    seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
+    return seed / 4294967296 - .5;
+  }
+  const turnovers: Record<string, number[]> = {};
+  Object.keys(indices).forEach((code, j) => {
+    const base = (2.4 + j * .38) * 1e11;
+    turnovers[code] = dates.map((_, i) => {
+      const pulse = i % 47 === (j * 4 + 2) % 47 ? 1.8 : 1;
+      const wave = 1 + .28 * Math.sin(i * .21 + j * 1.4);
+      return Math.round(base * wave * pulse * (1 + .16 * noise()));
+    });
+  });
+  const last = dates.length - 1;
+  Object.keys(sectors).forEach((code, j) => {
+    const level = 1 + (j % 7) * .38 + Math.floor(j / 7) * .55;
+    const base = level * 1e9;
+    turnovers[code] = dates.map((_, i) => {
+      // Last-session mix: every third sector is expanded, the next shrunk, the rest flat.
+      const pulse = i === last ? (j % 3 === 0 ? 2.1 : j % 3 === 1 ? .3 : 1)
+        : i % 41 === (j * 7 + 3) % 41 ? 1.7 : i % 29 === (j * 5) % 29 ? .45 : 1;
+      const wave = 1 + .32 * Math.sin(i * .5 + j * 1.7);
+      return Math.max(1, Math.round(base * wave * pulse * (.92 + .16 * noise())));
+    });
+  });
+  return turnovers;
+}
+
+/**
+ * Demo market data with simulated prices (identical to `createDemo()`) plus
+ * separate fixed-seed sample turnover. `createDemo()` itself keeps its
+ * original `{dates, prices}` shape for callers and tests that compare it.
+ */
+export function createDemoMarket(): MarketData {
+  const {dates, prices} = createDemo();
+  return {dates, prices, turnovers: demoTurnovers(dates)};
 }

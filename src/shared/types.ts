@@ -1,7 +1,7 @@
 export type SourceKey = 'demo' | 'csv' | 'fuyao' | 'tencent' | 'industry';
 export type Span = 5 | 10 | 20;
 export type ModalKind = 'help' | 'detail' | 'source';
-export type SortKey = 'name' | 'q' | 'prev' | 'x' | 'y' | 'distance';
+export type SortKey = 'name' | 'q' | 'prev' | 'x' | 'y' | 'distance' | 'turnover' | 'amountRatio';
 
 /**
  * Aligned daily closes. Each price array matches `dates` index by index;
@@ -10,6 +10,14 @@ export type SortKey = 'name' | 'q' | 'prev' | 'x' | 'y' | 'distance';
 export interface MarketData {
   dates: string[];
   prices: Record<string, (number | null)[]>;
+  /**
+   * Optional daily turnover (成交额, in yuan) aligned with `dates` index by
+   * index. Populated only from sources that carry it (THS batch daily K);
+   * `null` marks a missing or invalid value (empty, NaN, negative) and is
+   * never filled or interpolated; zero is kept. Legacy caches, Tencent and
+   * CSV leave this property absent.
+   */
+  turnovers?: Record<string, (number | null)[]>;
   /**
    * Optional dynamic sector pool (code -> display name). Codes keep the
    * two-letter lowercase prefix, e.g. `ti881101`. When present it replaces
@@ -22,6 +30,9 @@ export interface MarketData {
 
 /** Unaligned input keyed by code, then date. Omit dates with no quote. */
 export type RawSeries = Record<string, Record<string, number>>;
+
+/** Unaligned turnover (yuan) keyed by code, then date. Missing days are omitted. */
+export type RawTurnovers = Record<string, Record<string, number | null>>;
 
 export interface Point {
   x: number;
@@ -43,6 +54,14 @@ export interface RotationRow extends Point {
   roundTrips: number;
   /** Quadrant switches within the interval; missing days break the count. */
   switches: number;
+  /** Latest session's turnover (成交额, yuan); null when unavailable. Zero is kept. */
+  turnover: number | null;
+  /** Latest turnover ÷ mean of the previous 20 sessions (excluding today); null when unavailable or that mean is ≤ 0. */
+  amountRatio: number | null;
+  /** Percent change of the latest 5 sessions' turnover total vs the prior 5 sessions (including today); null when unavailable or the prior total is ≤ 0. */
+  amountChange: number | null;
+  /** Rule-based signal: 放量突破 / 缩量回调 / 量价背离; null when no rule applies or inputs are missing. */
+  volumeSignal: string | null;
 }
 
 /** A sector left out of the snapshot because a required quote is missing. */

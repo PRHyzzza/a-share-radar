@@ -8,6 +8,8 @@ import {Distribution} from '../components/sentiment/Distribution.tsx';
 import {Indicators} from '../components/sentiment/Indicators.tsx';
 import {LimitPools} from '../components/sentiment/LimitPools.tsx';
 import {Ladder} from '../components/sentiment/Ladder.tsx';
+import {BoardLadder} from '../components/sentiment/BoardLadder.tsx';
+import {YesterdayFeedback} from '../components/sentiment/YesterdayFeedback.tsx';
 import {TrendChart} from '../components/sentiment/TrendChart.tsx';
 import * as M from '../lib/sentiment.ts';
 import type {TrendDay, TrendMode} from '../lib/sentiment.ts';
@@ -234,7 +236,10 @@ export function SentimentPage() {
             <Distribution market={market} />
           </div>
           <Indicators board={board} />
+          {market && market.calendarVerified !== false &&
+            <YesterdayFeedback date={market.date} demo={demo} revision={market.timestamp} />}
           {board && <LimitPools date={board.date} demo={demo} revision={board.timestamp} />}
+          {state && <BoardLadder demo={demo} revision={board?.timestamp ?? market?.timestamp} />}
           <div className="detail">
             <Ladder board={board} />
             <TrendChart days={days} missing={missing} mode={mode} selected={activeIndex} historyNote={historyNote} pending={pending}

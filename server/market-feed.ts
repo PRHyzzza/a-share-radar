@@ -64,6 +64,8 @@ function client(key: string, get: GetJson | undefined, timeout: number): Call {
 interface ResolvedDate {
   date: string;
   verified: boolean;
+  previous?: string;
+  beforePrevious?: string;
 }
 
 // The snapshot API only reports a ready time, not a trade date. Map that time onto the
@@ -78,7 +80,9 @@ async function tradingDate(timestamp: number, call: Call): Promise<ResolvedDate>
     if (!Array.isArray(data?.item)) return {date: day, verified: false};
     const dates = parseTradingDates(data).filter(d => d <= day);
     const resolved = dates.at(-1);
-    return resolved ? {date: resolved, verified: true} : {date: day, verified: false};
+    return resolved
+      ? {date: resolved, verified: true, previous: dates.at(-2), beforePrevious: dates.at(-3)}
+      : {date: day, verified: false};
   } catch (error) {
     if (fatal(error)) throw error;
     return {date: day, verified: false};
@@ -90,7 +94,7 @@ async function loadTape(key: string, get?: GetJson) {
   const {rows, snapshot} = await scanMarket(call);
   const resolved = await tradingDate(snapshot.timestamp, call);
   const market = {...snapshot, date: resolved.date, calendarVerified: resolved.verified};
-  return makeTape(rows, market);
+  return {...makeTape(rows, market), previous: resolved.previous, beforePrevious: resolved.beforePrevious};
 }
 
 // Both pages reuse one full scan. The 15:00 close invalidates even an in-flight scan.

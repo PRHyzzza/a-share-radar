@@ -1,0 +1,8 @@
+{
+  "name": "a-share-radar",
+  "version": "0.1.0",
+  "private": true,
+  "description": "见微 · A 股行业轮动象限图",
+  "scripts": { "start": "node server.js", "test": "node --test" },
+  "engines": { "node": "^20.12.0 || >=21.7.0" }
+}

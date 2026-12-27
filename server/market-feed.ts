@@ -1,7 +1,7 @@
 import {fuyaoData, parseTradingDates, shDate, windowAt} from './providers.ts';
 import type {GetJson} from './providers.ts';
 import {makeTape} from './industry.ts';
-import {boards, breadth, temperatureReason} from '../src/shared/sentiment-stats.ts';
+import {boards, breadth, temperatureReason, turnoverCoverage} from '../src/shared/sentiment-stats.ts';
 import type {BoardStats, HistoryPayload, MarketSnapshot, SentimentPayload, SnapshotRow} from '../src/shared/types.ts';
 
 const limitPath = 'a-share/special-data/limit-up-statistics';
@@ -47,7 +47,7 @@ async function scanMarket(call: Call): Promise<ScannedMarket> {
       return {
         rows,
         snapshot: {
-          ...breadth(rows), date: date!, timestamp: latest,
+          ...breadth(rows), turnoverCoverage: turnoverCoverage(rows), date: date!, timestamp: latest,
           earliestTimestamp: earliest, latestTimestamp: latest, universe: total!
         }
       };

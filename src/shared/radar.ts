@@ -14,6 +14,7 @@ export interface SectorRow extends SectorRef {
   delta: number | null; // up count vs previous session
 }
 export interface RadarPayload {
+  ready?: number[];
   date: string;
   dailyDate?: string | null;
   previous: string | null;

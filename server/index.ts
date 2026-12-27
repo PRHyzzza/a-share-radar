@@ -3,7 +3,8 @@ import fs from 'node:fs/promises';
 import {existsSync} from 'node:fs';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {daily, tencent, shDate, windowAt} from './providers.ts';
+import {daily, fuyaoData, tencent, shDate, windowAt} from './providers.ts';
+import {boards} from '../src/shared/sentiment-stats.ts';
 import {sentiment, history, sharedTape} from './market-feed.ts';
 import {industryDetail} from './industry.ts';
 import {loadLimitPool} from './limit-pools.ts';
@@ -15,6 +16,9 @@ import {loadStyles} from './styles.ts';
 import type {LimitPoolPayload} from '../src/shared/limit-pools.ts';
 import type {LadderPayload} from '../src/shared/ladder.ts';
 import {validDate} from '../src/shared/rotation.ts';
+import {archive, localFiles} from './close-store.ts';
+import {briefService, CheckUnavailable, type BriefModel} from './brief-service.ts';
+import type {SectorRef} from '../src/shared/radar.ts';
 import {readConfig, configureProxy} from './config.ts';
 
 export type Loader = (params: URLSearchParams) => unknown | Promise<unknown>;
@@ -22,6 +26,8 @@ export type Loaders = Map<string, Loader>;
 export interface ServerOptions {
   /** Directory containing the built frontend (Vite `dist/`). */
   dist?: string;
+  storeDir?: string;
+  model?: BriefModel;
 }
 
 const types: Record<string, string> = {
@@ -31,26 +37,41 @@ const types: Record<string, string> = {
 };
 
 const {port, fuyaoKey, marketProxy} = readConfig();
-function defaultSources(caches: Cache): Loaders {
+function defaultSources(caches: Cache, saved: ReturnType<typeof archive>): Loaders {
   const tape = sharedTape(fuyaoKey);
   const pool = (date: string, kind: string) => refresh('sentiment/pools', new URLSearchParams({date, kind}),
     caches, sources) as Promise<LimitPoolPayload>;
   const sources: Loaders = new Map<string, Loader>([
-    ['radar', () => radar(fuyaoKey, pool)],
+    ['radar', () => radar(fuyaoKey, pool).then(data => saved.radar(data))],
+    ['close/board', async p => boards(await fuyaoData(fuyaoKey, 'a-share/special-data/limit-up-statistics',
+      {date: p.get('date')!}, '历史涨停统计', AbortSignal.timeout(15000)))],
     ['styles', () => loadStyles(fuyaoKey)],
     ['radar/concepts', () => conceptCatalog(fuyaoKey)],
+    ['radar/rotation', async p => {
+      const catalog = await refresh('radar/concepts', new URLSearchParams(), caches, sources) as SectorRef[];
+      const codes = p.get('codes')!.split(',');
+      const selected = catalog.filter(s => s.kind === 'cn_concept' && codes.includes(s.code));
+      if (selected.length !== codes.length) throw Error('有自选概念已不在目录中，请重新选择。');
+      return daily(fuyaoKey, Object.fromEntries(selected.map(s => [s.code, s.name])));
+    }],
     ['radar/metrics', p => loadMetrics(fuyaoKey, p.get('codes')!.split(','), p.get('date')!)],
     ['fuyao', () => daily(fuyaoKey, false)], ['tencent', () => tencent()],
     ['industry', () => daily(fuyaoKey, true)],
-    ['industry/detail', p => industryDetail(fuyaoKey, p.get('code')!, tape)],
-    ['sentiment', () => sentiment(fuyaoKey, undefined, tape)],
-    ['sentiment/history', () => history(fuyaoKey)],
+    ['industry/detail', p => industryDetail(fuyaoKey, p.get('code')!, tape).then(data => saved.members(p.get('code')!, data))],
+    ['sentiment', async () => {
+      const data = await saved.breadth(await sentiment(fuyaoKey, undefined, tape));
+      if (data.board?.date === data.market?.date && data.market && data.market.timestamp >= Date.parse(data.market.date + 'T15:00:00+08:00')) {
+        for (const key of caches.keys()) if (key.startsWith('sentiment/history:')) caches.delete(key);
+      }
+      return data;
+    }],
+    ['sentiment/history', () => history(fuyaoKey).then(data => saved.history(data))],
     ['sentiment/ladder', () => loadLadder(fuyaoKey)],
     ['sentiment/feedback', p => loadFeedback(fuyaoKey, p.get('date')!, {
       tape,
       pool,
       ladder: () => refresh('sentiment/ladder', new URLSearchParams(), caches, sources) as Promise<LadderPayload>
-    })],
+    }).then(data => saved.auction(data))],
     ['sentiment/pools', p => loadLimitPool(fuyaoKey, p.get('date')!, p.get('kind')! as 'up' | 'break' | 'down')]
   ]);
   return sources;
@@ -81,7 +102,14 @@ function refresh(source: string, params: URLSearchParams, caches: Cache, loaders
 
 export function createServer(loaders?: Loaders, options: ServerOptions = {}) {
   const caches: Cache = new Map();
-  const sources = loaders ?? defaultSources(caches);
+  const files = localFiles(options.storeDir);
+  const sources = loaders ? new Map(loaders) : defaultSources(caches, archive(files));
+  const brief = briefService(files, <T>(name: string, params?: Record<string, string>) => {
+    if (name.startsWith('saved/')) return files.read(name.slice(6) + '-' + params!.date) as Promise<T>;
+    return refresh(name, new URLSearchParams(params), caches, sources) as Promise<T>;
+  }, options.model);
+  for (const [name, loader] of Object.entries(brief)) sources.set('brief/' + name, loader);
+  sources.set('industry/archive', p => files.read('members-' + p.get('date') + '-' + p.get('code')));
   const distRoot = path.resolve(options.dist ?? path.join(import.meta.dirname, '..', 'dist'));
   return http.createServer(async (req, res) => {
     const send = (status: number, body: string | Buffer, type = 'text/plain') => {
@@ -110,20 +138,26 @@ export function createServer(loaders?: Loaders, options: ServerOptions = {}) {
       }
       return send(404, 'Not found');
     }
-    if (req.method === 'POST' && name.startsWith('api/') && sources.has(name.slice(4))) {
+    if (req.method === 'POST' && name.startsWith('api/') && !name.startsWith('api/close/') && sources.has(name.slice(4))) {
       if (req.headers.origin !== 'http://' + host || req.headers['x-market-action'] !== 'sync')
         return send(403, 'Forbidden');
       try {
         const source = name.slice(4);
         const params = new URLSearchParams((req.url ?? '').split('?')[1]);
-        if (source === 'radar/metrics') {
+        if (source === 'brief/view' || source === 'brief/generate' || source === 'brief/check') {
+          const generate = source === 'brief/generate';
+          if (params.size !== (generate ? 3 : 1) || !/^[a-f0-9]{32}$/.test(params.get('id') ?? '') ||
+              (generate && (!/^[01]$/.test(params.get('again') ?? '') || !params.get('model'))))
+            return send(400, JSON.stringify({error: '研判参数无效。'}), 'application/json');
+        } else if (source === 'radar/metrics' || source === 'radar/rotation') {
           const codes = (params.get('codes') ?? '').split(',');
-          if (params.size !== 2 || !validDate(params.get('date') ?? '') || codes.length > 9 ||
+          if ((source === 'radar/metrics' ? params.size !== 2 || !validDate(params.get('date') ?? '') : params.size !== 1)
+              || codes.length > 9 ||
               new Set(codes).size !== codes.length || codes.some(code => !/^ti\d{6}$/.test(code)))
             return send(400, JSON.stringify({error: '板块代码或交易日无效。'}), 'application/json');
           params.set('codes', codes.sort().join(','));
-        } else if (source === 'industry/detail') {
-          if (params.size !== 1 || !/^ti\d{6}$/.test(params.get('code') ?? ''))
+        } else if (source === 'industry/detail' || source === 'industry/archive') {
+          if ((source === 'industry/detail' ? params.size !== 1 : params.size !== 2 || !validDate(params.get('date') ?? '')) || !/^ti\d{6}$/.test(params.get('code') ?? ''))
             return send(400, JSON.stringify({error: '行业代码无效。'}), 'application/json');
         } else if (source === 'sentiment/feedback') {
           if (params.size !== 1 || !validDate(params.get('date') ?? ''))
@@ -134,13 +168,14 @@ export function createServer(loaders?: Loaders, options: ServerOptions = {}) {
             return send(400, JSON.stringify({error: '交易日或股票池无效。'}), 'application/json');
         } else if (params.size) return send(400, JSON.stringify({error: '请求参数无效。'}), 'application/json');
         params.sort();
-        const data = await refresh(source, params, caches, sources);
+        const data = source.startsWith('brief/') || source === 'industry/archive'
+          ? await sources.get(source)!(params) : await refresh(source, params, caches, sources);
         send(200, JSON.stringify(data), 'application/json');
       } catch (error) {
         // Only expose our Chinese error messages. Never relay request headers or raw API responses.
         const message = (error as Error).message;
-        const msg = /^[一-鿿]/.test(message) ? message : '行情服务暂时不可用，请检查网络。';
-        send(502, JSON.stringify({error: msg}), 'application/json');
+        const msg = /^(?:[一-鿿]|AI )/.test(message) ? message : '本地服务暂时不可用，请检查网络或存档权限。';
+        send(error instanceof CheckUnavailable ? 409 : 502, JSON.stringify({error: msg}), 'application/json');
       }
       return;
     }

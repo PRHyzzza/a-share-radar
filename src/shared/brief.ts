@@ -1,0 +1,55 @@
+export const areas = {market: '市场状态', style: '风格偏好', themes: '主线候选', rotation: '轮动变化', risk: '风险与反例'};
+export type Area = keyof typeof areas;
+export interface Evidence {
+  id: string;
+  area: Area;
+  label: string;
+  value: string;
+  detail: string;
+  source: string;
+}
+export interface Watch {
+  label: string;
+  a: string;
+  b: string;
+  sign: number;
+  evidence: string;
+}
+export interface CloseSnapshot {
+  id: string;
+  date: string;
+  captured: number;
+  rules: string;
+  evidence: Evidence[];
+  warnings: string[];
+  watches: Watch[];
+}
+export interface Finding {
+  area: Area;
+  text: string;
+  refs: string[];
+}
+export interface Report {
+  id: string;
+  snapshotId: string;
+  date: string;
+  generated: number;
+  model: string;
+  prompt: string;
+  findings: Finding[];
+}
+export interface CheckResult {
+  snapshotId: string;
+  date: string;
+  checked: number;
+  results: {gap: number | null; met: boolean | null}[];
+}
+export interface BriefView {
+  snapshot: CloseSnapshot;
+  reports: Report[];
+  check?: CheckResult;
+}
+export interface BriefIndex {
+  models: string[];
+  history: {id: string; date: string; captured: number}[];
+}

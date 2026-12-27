@@ -13,22 +13,26 @@ async function query<T>(path: string, signal: AbortSignal): Promise<T> {
   return result;
 }
 
-export function IndustryMembers({code, closeDate}: {code: string; closeDate: string}) {
+export function IndustryMembers({code, closeDate, historical = false}: {code: string; closeDate: string; historical?: boolean}) {
   const [detail, setDetail] = useState<IndustryDetail>();
   const [limits, setLimits] = useState<Set<string>>();
   const [issue, setIssue] = useState('');
   const [retry, setRetry] = useState(0);
   const [all, setAll] = useState(false);
   useEffect(() => {
+    if (historical && !retry) return;
     const ctrl = new AbortController();
     async function load() {
       setIssue('');
       setLimits(undefined);
       setDetail(undefined);
-      const current = await query<IndustryDetail>('industry/detail?code=' + encodeURIComponent(code), ctrl.signal);
+      const current = await query<IndustryDetail>(historical
+        ? 'industry/archive?date=' + closeDate + '&code=' + encodeURIComponent(code)
+        : 'industry/detail?code=' + encodeURIComponent(code), ctrl.signal);
+      if (historical && (!current?.verified || current.date !== closeDate)) throw Error('本机没有这一天的行业成分记录。');
       if (ctrl.signal.aborted) return;
       setDetail(current);
-      if (!current.verified) return;
+      if (historical || !current.verified) return;
       const pool = await query<LimitPoolPayload>('sentiment/pools?kind=up&date=' + current.date, ctrl.signal);
       if (pool.date !== current.date || pool.kind !== 'up') throw Error('涨停池日期不一致。');
       if (!ctrl.signal.aborted) setLimits(new Set(pool.items.map(row => row.thscode)));
@@ -37,12 +41,15 @@ export function IndustryMembers({code, closeDate}: {code: string; closeDate: str
       if (!ctrl.signal.aborted) setIssue(/^[一-鿿]/.test(err.message) ? err.message : '行情暂不可用。');
     });
     return () => ctrl.abort();
-  }, [code, retry]);
+  }, [code, closeDate, historical, retry]);
+
+  if (historical && !retry) return <p className="note">历史回看不展示当前成分股，以免混入今天的成分关系。
+    <button className="inline" onClick={() => setRetry(1)}>查看本机当日存档</button></p>;
 
   const count = detail?.members.filter(m => limits?.has(m.code)).length;
   return (
     <section className="members">
-      <h3>当前成分表现</h3>
+      <h3>{historical ? '历史成分表现 · 本机存档' : '当前成分表现'}</h3>
       {issue && <p role="status">{issue} <button className="inline" onClick={() => setRetry(n => n + 1)}>重试</button></p>}
       {!detail && !issue && <p role="status">正在加载成分与行情快照…</p>}
       {detail && <>
@@ -53,7 +60,7 @@ export function IndustryMembers({code, closeDate}: {code: string; closeDate: str
           <span>上涨 / 有效<b>{detail.up} / {detail.total}</b></span>
           <span>上涨占比<b>{detail.total ? (100 * detail.up / detail.total).toFixed(1) + '%' : '—'}</b></span>
           <span>中位涨幅<b>{detail.median == null ? '—' : pct(detail.median)}</b></span>
-          <span>涨停家数<b>{limits ? count : issue || !detail.verified ? '—' : '…'}</b></span>
+          <span>涨停家数<b>{limits ? count : historical || issue || !detail.verified ? '—' : '…'}</b></span>
         </div>
         <p>共 {detail.members.length} 只 · 成交额前五占比 {detail.concentration == null ? '—' : (detail.concentration * 100).toFixed(1) + '%'}
           {' · '}成分股成交额占全 A {detail.marketShare == null ? '—' : (detail.marketShare * 100).toFixed(2) + '%'}</p>

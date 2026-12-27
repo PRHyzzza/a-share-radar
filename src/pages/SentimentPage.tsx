@@ -21,6 +21,7 @@ const BOM = String.fromCharCode(0xfeff);
 interface HistoryState {
   days: TrendDay[];
   missing: string[];
+  temperatures: Record<string, number>;
 }
 
 async function request<T>(path: string, ms: number): Promise<T> {
@@ -39,7 +40,10 @@ function friendly(e: unknown): string {
 }
 
 function toTrendDay(b: BoardStats): TrendDay {
-  return {date: b.date, sealed: b.sealed, opened: b.opened, sealRate: b.sealRate};
+  return {
+    date: b.date, sealed: b.sealed, opened: b.opened, sealRate: b.sealRate,
+    highest: b.highest, levels: b.levels
+  };
 }
 
 function mergeDays(previous: TrendDay[], rows: TrendDay[]): TrendDay[] {
@@ -52,13 +56,13 @@ function HelpContent() {
   return (
     <>
       <h3>情绪温度</h3>
-      <p>自定义观察指标，取整后介于 0 与 100。上涨占比 × 60 ＋ 封板率 × 40，两项均取小数。以 20、40、60、80 分为界，依次为冰点、偏冷、分化、偏热、过热。缺少任一项或交易日不同就不计算。快照时间按交易日历归到最近交易日（周末、节假日归到上一交易日）后再与涨停统计比对。交易日历不可用、快照日期未核实时只展示各项，不评分。盘中两组数据的就绪时间相差超过 15 分钟时也不评分（15 分钟为工程策略，非交易所规则）；收盘后或周末按日历归到同一收盘日的数据不因就绪时间不同而误判。</p>
+      <p>自定义观察指标，取整后介于 0 与 100。上涨占比 × 60 ＋ 封板率 × 40，两项均取小数。评分可用时分别展示上涨占比与封板率的贡献分。以 20、40、60、80 分为界，依次为冰点、偏冷、分化、偏热、过热。缺少任一项或交易日不同就不计算。快照时间按交易日历归到最近交易日（周末、节假日归到上一交易日）后再与涨停统计比对。交易日历不可用、快照日期未核实时只展示各项，不评分。盘中两组数据的就绪时间相差超过 15 分钟时也不评分（15 分钟为工程策略，非交易所规则）；收盘后或周末按日历归到同一收盘日的数据不因就绪时间不同而误判。</p>
       <h3>涨跌分布</h3>
-      <p>沪深北全 A 快照，剔除无成交的记录。涨跌幅有效的记录计入分布，上涨占比为上涨家数除以有效家数，平盘计入分母。涨跌比为上涨家数除以下跌家数。分布横轴单位为 %，恰好 ±3%、±5%、±7% 计入离零更远的一档。成交额独立于涨跌幅有效性，有成交但涨跌幅缺失的记录仍计入成交额；任一有成交记录金额缺失时，不展示不完整总额。</p>
+      <p>沪深北全 A 快照，剔除无成交的记录。涨跌幅有效的记录计入分布，上涨占比为上涨家数除以有效家数，平盘计入分母。涨跌比为上涨家数除以下跌家数。分布横轴单位为 %，恰好 ±3%、±5%、±7% 计入离零更远的一档。成交额独立于涨跌幅有效性，有成交但涨跌幅缺失的记录仍计入成交额；任一有成交记录金额缺失时，不展示不完整总额。成交额覆盖展示有成交股票中金额有效家数与应有样本家数之比。</p>
       <h3>涨停与连板</h3>
-      <p>涨停、炸板、封板率与各档晋级率均取自同花顺涨停统计，样本范围可能与行情快照不同。首板无晋级率。五板以上为合并档，最高连板仅取精确板数。横条按各档家数相对最大档绘制。</p>
+      <p>涨停、炸板、封板率与各档晋级率均取自同花顺涨停统计，样本范围可能与行情快照不同。首板无晋级率。五板以上为合并档，不当作五进六，最高连板仅取精确板数。横条按各档家数相对最大档绘制。</p>
       <h3>近 10 日走势</h3>
-      <p>按上海交易日历取最近 10 个收盘日，15 点前不含当日。已成功获取的交易日按日期复用；最近交易日尚未就绪（3002）时先展示此前日期，可稍后重试补取。缺失交易日处留空断线，不跨缺口连线。空值用 — 表示。示例与真实行情分开显示。</p>
+      <p>按上海交易日历取最近 10 个收盘日，15 点前不含当日。已成功获取的交易日按日期复用；最近交易日尚未就绪（3002）时先展示此前日期，可稍后重试补取。可切换涨停与炸板、封板率、最高板、二进三至五板以上各档晋级率及历史温度。历史温度按日期采用历史数据，不用当日温度填补历史；缺失交易日或未知值留空断线，不跨缺口连线。空值用 — 表示。示例与真实行情分开显示。</p>
     </>
   );
 }
@@ -66,7 +70,7 @@ function HelpContent() {
 export function SentimentPage() {
   const [state, setState] = useState<SentimentPayload | null>(null);
   const [demo, setDemo] = useState(false);
-  const [history, setHistory] = useState<HistoryState>({days: [], missing: []});
+  const [history, setHistory] = useState<HistoryState>({days: [], missing: [], temperatures: {}});
   const [mode, setMode] = useState<TrendMode>('count');
   const [selected, setSelected] = useState(0);
   const [pending, setPending] = useState(false);
@@ -78,7 +82,7 @@ export function SentimentPage() {
   const [message, setMessage] = useState('');
   const [historyNote, setHistoryNote] = useState('按交易日加载最近 10 个收盘日的涨停统计。');
   const [modal, setModal] = useState<ModalKind>(null);
-  const days = history.days, missing = history.missing;
+  const days = history.days, missing = history.missing, temperatures = history.temperatures;
 
   async function refresh() {
     if (pendingRef.current) return;
@@ -98,7 +102,7 @@ export function SentimentPage() {
       // Same-day refreshes update the last history bar (or fill a missing latest
       // session); a new day or leaving the demo sample discards old history.
       setHistory(previous => {
-        if (wasDemo || previousBoardDate !== next.board?.date) return {days: [], missing: []};
+        if (wasDemo || previousBoardDate !== next.board?.date) return {days: [], missing: [], temperatures: {}};
         const fresh = next.board;
         if (!fresh) return previous;
         const row = toTrendDay(fresh);
@@ -109,7 +113,7 @@ export function SentimentPage() {
           : wasMissing
             ? [...previous.days, row].sort((a, b) => a.date.localeCompare(b.date))
             : previous.days;
-        return {days: nextDays, missing: previous.missing.filter(date => date !== row.date)};
+        return {days: nextDays, missing: previous.missing.filter(date => date !== row.date), temperatures: previous.temperatures};
       });
       if (!wasDemo && next.board && previousBoardDate === next.board.date && missing.includes(next.board.date)) {
         const filled = mergeDays(days, [toTrendDay(next.board)]);
@@ -131,7 +135,7 @@ export function SentimentPage() {
     const sample = M.sampleHistory();
     setDemo(true);
     setState(M.example());
-    setHistory({days: sample, missing: []});
+    setHistory({days: sample, missing: [], temperatures: M.sampleTemperatures()});
     setSelected(sample.length - 1);
     setMessage('');
   }
@@ -148,7 +152,15 @@ export function SentimentPage() {
       const merged = mergeDays(allowed ? days.filter(d => allowed.has(d.date)) : days, rows);
       const loaded = new Set(merged.map(d => d.date));
       const nextMissing = [...new Set(result.missing ?? [])].filter(d => !loaded.has(d)).sort();
-      setHistory({days: merged, missing: nextMissing});
+      const nextTemperatures: Record<string, number> = {};
+      for (const [date, value] of Object.entries(temperatures)) {
+        if (loaded.has(date) && typeof value === 'number' && Number.isFinite(value)) nextTemperatures[date] = value;
+      }
+      for (const [date, value] of Object.entries(result.temperatures ?? {})) {
+        if (loaded.has(date) && typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 100)
+          nextTemperatures[date] = value;
+      }
+      setHistory({days: merged, missing: nextMissing, temperatures: nextTemperatures});
       const lastDate = rows.at(-1)?.date;
       const selectedIndex = lastDate ? merged.findIndex(d => d.date === lastDate) : merged.length - 1;
       setSelected(Math.max(0, selectedIndex));
@@ -244,7 +256,8 @@ export function SentimentPage() {
           {state && <BoardLadder demo={demo} revision={board?.timestamp ?? market?.timestamp} />}
           <div className="detail">
             <Ladder board={board} />
-            <TrendChart days={days} missing={missing} mode={mode} selected={activeIndex} historyNote={historyNote} pending={pending}
+            <TrendChart days={days} missing={missing} temperatures={temperatures} mode={mode} selected={activeIndex}
+              historyNote={historyNote} pending={pending}
               onSelect={setSelected} onMode={setMode} onLoadHistory={() => void loadHistory()} />
           </div>
         </div>

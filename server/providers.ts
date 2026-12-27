@@ -15,10 +15,102 @@ export function windowAt(now: number): {start: number; end: number} {
 
 export type GetJson = (url: string, headers: Record<string, string>, signal: AbortSignal) => Promise<any>;
 
-function limitError(body: any): Error {
-  return Object.assign(Error(body?.message === 'daily_limited'
+const RETRY_DELAY_MS = 300;
+const CALENDAR_PATH = 'a-share/calendar/trading-days';
+const CALENDAR_TTL = 5 * 60 * 1000;
+const CALENDAR_CACHE_MAX = 64;
+const REQUEST_ID = /^[A-Za-z0-9._:-]{1,64}$/;
+const retryableLimits = new WeakSet<object>();
+
+function isPerSecondLimited(body: any): boolean {
+  return body?.code === 4001 && body.message === 'rate_limited';
+}
+
+function requestIdSuffix(body: any, key: string): string {
+  const id = body?.request_id;
+  return typeof id === 'string' && REQUEST_ID.test(id) && !id.includes(key) ? '（request_id: ' + id + '）' : '';
+}
+
+function limitError(body: any, key: string, retried = false): Error {
+  const perSecond = isPerSecondLimited(body);
+  const message = body?.message === 'daily_limited'
     ? '今日行情调用额度已用完，请明天再试。'
-    : '行情请求已被限流，请稍后再试。'), {fuyaoCode: 4001});
+    : perSecond && retried
+      ? '行情请求过于频繁，触发秒级限流，请稍后再试。'
+      : '行情请求已被限流，请稍后再试。';
+  const error = Object.assign(Error(message + requestIdSuffix(body, key)), {fuyaoCode: 4001});
+  if (perSecond) retryableLimits.add(error);
+  return error;
+}
+
+function isRetryableLimit(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && retryableLimits.has(error);
+}
+
+function waitRetry(signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false);
+  return new Promise(resolve => {
+    let timer: ReturnType<typeof setTimeout>;
+    function finish(ready: boolean) {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', onAbort);
+      resolve(ready);
+    }
+    function onAbort() { finish(false); }
+    timer = setTimeout(() => finish(true), RETRY_DELAY_MS);
+    signal.addEventListener('abort', onAbort, {once: true});
+  });
+}
+
+interface CalendarEntry {
+  expires: number;
+  data: any;
+}
+
+const calendarCaches = new WeakMap<GetJson, Map<string, CalendarEntry>>();
+
+function calendarKey(key: string, params: Record<string, string>): string {
+  const entries = Object.keys(params).sort().map(name => [name, params[name]]);
+  return JSON.stringify([key, entries, shDate(windowAt(Date.now()).end)]);
+}
+
+function readCalendar(get: GetJson, key: string): any {
+  const store = calendarCaches.get(get);
+  const entry = store?.get(key);
+  if (!store || !entry) return undefined;
+  if (entry.expires <= Date.now()) {
+    store.delete(key);
+    return undefined;
+  }
+  store.delete(key);
+  store.set(key, entry);
+  return structuredClone(entry.data);
+}
+
+function writeCalendar(get: GetJson, key: string, data: any) {
+  let store = calendarCaches.get(get);
+  if (!store) {
+    store = new Map();
+    calendarCaches.set(get, store);
+  }
+  const now = Date.now();
+  for (const [k, entry] of store) if (entry.expires <= now) store.delete(k);
+  if (store.has(key)) store.delete(key);
+  while (store.size >= CALENDAR_CACHE_MAX) {
+    const oldest = store.keys().next().value;
+    if (oldest === undefined) break;
+    store.delete(oldest);
+  }
+  store.set(key, {expires: now + CALENDAR_TTL, data: structuredClone(data)});
+}
+
+function completeCalendar(data: any): boolean {
+  if (!Array.isArray(data?.item) || !data.item.length) return false;
+  try {
+    return parseTradingDates(data).length === data.item.length;
+  } catch {
+    return false;
+  }
 }
 
 function connectionError(error: any): Error {
@@ -35,7 +127,7 @@ function connectionError(error: any): Error {
 async function request(url: string, headers: Record<string, string>, signal: AbortSignal): Promise<any> {
   const response = await fetch(url, {headers, signal, redirect: 'error'})
     .catch((error: unknown) => { throw connectionError(error); });
-  if (response.status === 429) throw limitError(await response.json().catch(() => null));
+  if (response.status === 429) throw limitError(await response.json().catch(() => null), headers['X-api-key'] ?? '');
   if (!response.ok) {
     await response.body?.cancel();
     throw Error('行情服务请求失败（HTTP ' + response.status + '）。');
@@ -67,35 +159,58 @@ function normalize(rows: BarRow[], end: number):
 }
 
 export async function fuyaoData(key: string, path: string, params: Record<string, string>, kind: string,
-  signal: AbortSignal, get: GetJson = request): Promise<any> {
+  signal: AbortSignal, get: GetJson = request, options: {cache?: boolean} = {}): Promise<any> {
   if (!key) throw Error('未配置 FUYAO_API_KEY，请在项目目录的 .env 文件中填写后重启服务。');
-  const query = new URLSearchParams(params).toString();
-  const body = await get('https://fuyao.aicubes.cn/api/' + path + (query ? '?' + query : ''),
-    {'X-api-key': key}, signal);
-  if (!Number.isInteger(body?.code)) throw Error('同花顺' + kind + '响应格式异常。');
-  if (body.code === 4001) throw limitError(body);
-  if (body.code !== 0) {
-    const reason: Record<number, string> = {
-      1001: '缺少参数', 1002: '参数格式错误', 1003: '参数越界', 1004: '参数冲突',
-      2001: '密钥无效，请检查 FUYAO_API_KEY', 2003: '缺少行情权限',
-      3001: '未找到对应标的', 3002: '行情尚未就绪', 3004: '不支持该标的类型',
-      5001: '服务内部错误', 5002: '上游服务超时', 5003: '上游数据暂不可用'
-    };
-    const error = Error('同花顺' + kind + '取数失败（' + body.code + '），' + (reason[body.code] || '请检查服务状态') + '。');
-    (error as Error & {fuyaoCode?: number}).fuyaoCode = body.code;
-    throw error;
+  const cacheKey = path === CALENDAR_PATH && (options.cache ?? get === request)
+    ? calendarKey(key, params) : undefined;
+  if (cacheKey !== undefined) {
+    const cached = readCalendar(get, cacheKey);
+    if (cached !== undefined) return cached;
   }
-  return body.data;
+  const query = new URLSearchParams(params).toString();
+  const url = 'https://fuyao.aicubes.cn/api/' + path + (query ? '?' + query : '');
+  for (let attempt = 0; ; attempt++) {
+    let body: any;
+    try {
+      body = await get(url, {'X-api-key': key}, signal);
+    } catch (error) {
+      if (attempt === 0 && isRetryableLimit(error) && await waitRetry(signal)) continue;
+      throw error;
+    }
+    if (!Number.isInteger(body?.code)) throw Error('同花顺' + kind + '响应格式异常。');
+    if (body.code === 4001) {
+      if (attempt === 0 && isPerSecondLimited(body)) {
+        if (await waitRetry(signal)) continue;
+        throw limitError(body, key, true);
+      }
+      throw limitError(body, key, attempt > 0);
+    }
+    if (body.code !== 0) {
+      const reason: Record<number, string> = {
+        1001: '缺少参数', 1002: '参数格式错误', 1003: '参数越界', 1004: '参数冲突',
+        2001: '密钥无效，请检查 FUYAO_API_KEY', 2003: '缺少行情权限',
+        3001: '未找到对应标的', 3002: '行情尚未就绪', 3004: '不支持该标的类型',
+        5001: '服务内部错误', 5002: '上游服务超时', 5003: '上游数据暂不可用'
+      };
+      const error = Error('同花顺' + kind + '取数失败（' + body.code + '），' +
+        (reason[body.code] || '请检查服务状态') + '。' + requestIdSuffix(body, key));
+      (error as Error & {fuyaoCode?: number}).fuyaoCode = body.code;
+      throw error;
+    }
+    if (cacheKey !== undefined && completeCalendar(body.data))
+      writeCalendar(get, cacheKey, body.data);
+    return body.data;
+  }
 }
 
 export async function fuyao(key: string, get: GetJson = request, now: number = Date.now(),
-  options: {sectorNames?: Record<string, string>; calendar?: string[]} = {}): Promise<MarketData> {
+  options: {baseOnly?: boolean; sectorNames?: Record<string, string>; calendar?: string[]} = {}): Promise<MarketData> {
   if (!key) throw Error('未配置 FUYAO_API_KEY，请在项目目录的 .env 文件中填写后重启服务。');
   const series: RawSeries = {}, turnoverSeries: RawTurnovers = {}, {start, end} = windowAt(now);
   const {sectorNames, calendar} = options;
   const signal = AbortSignal.timeout(sectorNames ? 55000 : 25000);
   const groups: [string, string[]][] = sectorNames
-    ? [['a-share-index/prices', [...Object.keys(R.indices), ...Object.keys(sectorNames)]]]
+    ? [['a-share-index/prices', [...(options.baseOnly ? [R.baseCode] : Object.keys(R.indices)), ...Object.keys(sectorNames)]]]
     : [
     ['a-share-index/prices', Object.keys(R.indices)],
     ['fund/market', Object.keys(R.sectors)]
@@ -134,7 +249,7 @@ export async function fuyao(key: string, get: GetJson = request, now: number = D
   return data;
 }
 
-export async function daily(key: string, industry: boolean, get: GetJson = request, now = Date.now()): Promise<MarketData> {
+export async function daily(key: string, industry: boolean | Record<string, string>, get: GetJson = request, now = Date.now()): Promise<MarketData> {
   const signal = AbortSignal.timeout(12000);
   const {start, end} = windowAt(now);
   const compact = (time: number) => shDate(time).replaceAll('-', '');
@@ -147,8 +262,8 @@ export async function daily(key: string, industry: boolean, get: GetJson = reque
   } catch (e) {
     if (![2003, 3002, 5002, 5003].includes((e as {fuyaoCode: number}).fuyaoCode)) throw e;
   }
-  let sectorNames: Record<string, string> | undefined;
-  if (industry) {
+  let sectorNames = typeof industry === 'object' ? industry : undefined;
+  if (industry === true) {
     const catalog = await fuyaoData(key, 'a-share-index/catalog/ths-index-list',
       {tag: 'industry'}, '行业目录', signal, get);
     if (!Array.isArray(catalog?.item)) throw Error('行业指数目录格式异常。');
@@ -160,7 +275,7 @@ export async function daily(key: string, industry: boolean, get: GetJson = reque
     }
     if (!Object.keys(sectorNames).length) throw Error('行业指数目录为空。');
   }
-  const data = await fuyao(key, get, now, {sectorNames, calendar});
+  const data = await fuyao(key, get, now, {sectorNames, calendar, baseOnly: typeof industry === 'object'});
   return {...data, expectedDate: calendar?.at(-1), calendarVerified: !!calendar};
 }
 

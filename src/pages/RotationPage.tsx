@@ -10,23 +10,39 @@ import {Modal} from '../components/Modal.tsx';
 import {paletteStyle} from '../components/Chip.tsx';
 import {QuadrantChart} from '../components/rotation/QuadrantChart.tsx';
 import {TrackingPanel} from '../components/rotation/TrackingPanel.tsx';
+import type {TrackView} from '../components/rotation/TrackingPanel.tsx';
 import {IndexTiles} from '../components/rotation/IndexTiles.tsx';
 import {TableView} from '../components/rotation/TableView.tsx';
 import {DetailContent, HelpContent, SourceModalContent} from '../components/rotation/modals.tsx';
 import {codeText, previousLabel, sourceLabels} from '../lib/format.ts';
 import {visibleRows} from '../lib/rows.ts';
+import type {RowScope} from '../lib/rows.ts';
 import {downloadDemoCsv, downloadDetailCsv, exportPng} from '../lib/export.ts';
 
 const cacheKey = 'jianwei.local.daily.2';
 const poolKey = (key: SourceKey) => cacheKey + (key === 'industry' ? '.industry' : '.etf');
+const stateKey = 'jianwei.rotation.state.1';
 const spans: Span[] = [5, 10, 20];
 const cachedSources: SourceKey[] = ['csv', 'fuyao', 'tencent', 'industry'];
 
 type ModalState = null | {kind: 'help'} | {kind: 'detail'; code: string} | {kind: 'source'};
+type Pool = 'etf' | 'industry';
+type SavedView = 'chart' | 'rows';
 
 interface StoredCache {
   data: MarketData;
   key: SourceKey;
+}
+
+interface SavedState {
+  pool?: Pool;
+  date?: string;
+  base?: string;
+  span?: number;
+  q?: number | null;
+  list?: TrackView;
+  view?: SavedView;
+  scope?: RowScope;
 }
 
 function readCache(pool?: SourceKey): StoredCache | null {
@@ -60,20 +76,91 @@ function loadInitial(): {data: MarketData; source: SourceKey} {
   return cached ? {data: cached.data, source: cached.key} : {data: createDemoMarket(), source: 'demo'};
 }
 
+function readState(): SavedState {
+  try {
+    const raw = sessionStorage.getItem(stateKey);
+    if (!raw) return {};
+    const value: unknown = JSON.parse(raw);
+    return value && typeof value === 'object' && !Array.isArray(value) ? value as SavedState : {};
+  } catch { return {}; }
+}
+
+function radarLinkAtLoad(): {code: string; date: string} | null {
+  const params = new URLSearchParams(location.search);
+  const code = params.get('industry'), date = params.get('date');
+  return code && /^ti\d{6}$/.test(code) && date && Rotation.validDate(date) ? {code, date} : null;
+}
+
+// Restore an observation pool only from its matching valid local cache or demo.
+function loadMarket(pool?: Pool): {data: MarketData; source: SourceKey} {
+  if (pool === 'industry') {
+    const stored = readCache('industry');
+    return stored ? {data: stored.data, source: stored.key} : {data: createDemoMarket(), source: 'demo'};
+  }
+  if (pool === 'etf') {
+    let activeKey: string | null = null;
+    try { activeKey = localStorage.getItem(cacheKey); } catch { /* optional */ }
+    if (activeKey === 'demo') return {data: createDemoMarket(), source: 'demo'};
+    const stored = readCache('fuyao');
+    return stored ? {data: stored.data, source: stored.key} : {data: createDemoMarket(), source: 'demo'};
+  }
+  return loadInitial();
+}
+
+function bootstrap() {
+  const radar = radarLinkAtLoad();
+  const saved = readState();
+  const params = new URLSearchParams(location.search);
+  const hasUrl = ['pool', 'date', 'base', 'span', 'q', 'list', 'view', 'scope'].some(key => params.has(key));
+  const rawPool = radar ? null : hasUrl ? params.get('pool') : saved.pool;
+  const pool: Pool | undefined = rawPool === 'etf' || rawPool === 'industry' ? rawPool : undefined;
+  const market = radar ? loadInitial() : loadMarket(pool);
+  const data = market.data, source = market.source;
+
+  const rawSpan = radar ? null : hasUrl ? params.get('span') : saved.span != null ? String(saved.span) : null;
+  const spanNum = Number(rawSpan);
+  const span: Span = spans.includes(spanNum as Span) ? spanNum as Span : 5;
+
+  const rawBase = radar ? null : hasUrl ? params.get('base') : typeof saved.base === 'string' ? saved.base : null;
+  const base = rawBase && Rotation.indices[rawBase] && data.prices[rawBase] ? rawBase : Rotation.baseCode;
+
+  const rawDate = radar ? null : hasUrl ? params.get('date') : typeof saved.date === 'string' ? saved.date : null;
+  const dateIndex = rawDate && Rotation.validDate(rawDate) ? data.dates.indexOf(rawDate) : -1;
+  const last = data.dates.length - 1;
+  const t = dateIndex >= Math.max(Rotation.historySize, 20 + span) && dateIndex <= last ? dateIndex : last;
+
+  const rawQ = radar ? null : hasUrl ? params.get('q') : saved.q;
+  const qNum = rawQ == null || rawQ === '' ? NaN : Number(rawQ);
+  const filter = Number.isInteger(qNum) && qNum >= 0 && qNum <= 3 ? qNum : null;
+
+  const rawView = radar ? null
+    : hasUrl && params.has('view') ? params.get('view') : saved.view;
+  const table = location.hash === '#rows' || rawView === 'rows';
+
+  const rawList = radar ? null : hasUrl ? params.get('list') : saved.list;
+  const board: TrackView = rawList === 'movers' || rawList === 'roundTrips' || rawList === 'streak' ? rawList : 'movers';
+
+  const rawScope = radar ? null : hasUrl ? params.get('scope') : saved.scope;
+  const scope: RowScope = rawScope === 'moved' || rawScope === 'newLead' || rawScope === 'keepLead' ? rawScope : 'all';
+
+  return {data, source, cached: source !== 'demo', t, span, base, table, filter, scope, board, radar};
+}
+
 export function RotationPage() {
-  const initial = useMemo(loadInitial, []);
-  const [data, setData] = useState<MarketData>(initial.data);
-  const [source, setSource] = useState<SourceKey>(initial.source);
-  const [cached, setCached] = useState(initial.source !== 'demo');
+  const boot = useMemo(bootstrap, []);
+  const [data, setData] = useState<MarketData>(boot.data);
+  const [source, setSource] = useState<SourceKey>(boot.source);
+  const [cached, setCached] = useState(boot.cached);
   const hasEtfCache = useMemo(() => source === 'demo' && !!readCache('fuyao'), [source]);
-  const [t, setT] = useState(initial.data.dates.length - 1);
-  const [span, setSpan] = useState<Span>(5);
-  const [base, setBase] = useState(Rotation.baseCode);
+  const [t, setT] = useState(boot.t);
+  const [span, setSpan] = useState<Span>(boot.span);
+  const [base, setBase] = useState(boot.base);
   const [trace, setTrace] = useState(true);
   const [useBubbles, setUseBubbles] = useState(false);
-  const [table, setTable] = useState(() => location.hash === '#rows');
-  const [filter, setFilter] = useState<number | null>(null);
-  const [movedOnly, setMovedOnly] = useState(false);
+  const [table, setTable] = useState(boot.table);
+  const [filter, setFilter] = useState<number | null>(boot.filter);
+  const [scope, setScope] = useState<RowScope>(boot.scope);
+  const [board, setBoard] = useState<TrackView>(boot.board);
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState<SortKey>('x');
   const [descending, setDescending] = useState(true);
@@ -86,13 +173,16 @@ export function RotationPage() {
   const toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [zoom, setZoom] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
+  const radarAttempted = useRef(false);
+  const radarHandled = useRef(false);
+  const [radarDone, setRadarDone] = useState(boot.radar === null);
 
   const snap = useMemo(() => Rotation.snapshot(data, base, t, span), [data, base, t, span]);
   const hasAmounts = snap.rows.some(r => r.turnover != null);
   const bubbles = useBubbles && hasAmounts;
   const rows = useMemo(
-    () => table ? visibleRows(snap, {filter, movedOnly, query, sort, descending}) : [],
-    [table, snap, filter, movedOnly, query, sort, descending]
+    () => table ? visibleRows(snap, {filter, movedOnly: false, scope, query, sort, descending}) : [],
+    [table, snap, filter, scope, query, sort, descending]
   );
   const benchmarks = useMemo(() => Object.keys(Rotation.indices).filter(k => data.prices[k]), [data]);
   const title = table ? '行业明细' : '行业轮动象限图';
@@ -124,14 +214,14 @@ export function RotationPage() {
   // A new snapshot or view invalidates any highlighted industry.
   useEffect(() => { setFocusCode(null); }, [snap, table]);
 
-  const radarTarget = useRef<string | null>(null);
+  // Only a hop from the local radar can initiate a missing industry sync.
   useEffect(() => {
-    const params = new URLSearchParams(location.search);
-    const code = params.get('industry'), date = params.get('date');
-    if (!code || !/^ti\d{6}$/.test(code) || !date || !Rotation.validDate(date)) return;
+    const target = boot.radar;
+    if (!target) return;
+    const {code, date} = target;
     if (source !== 'industry' || !data.dates.includes(date)) {
-      if (radarTarget.current) return;
-      radarTarget.current = code;
+      if (radarAttempted.current) return;
+      radarAttempted.current = true;
       const stored = readCache('industry');
       if (stored?.data.dates.includes(date)) setMarket(stored.data, 'industry', true);
       else if (document.referrer.startsWith(location.origin + '/radar.html')) void sync('industry');
@@ -140,13 +230,14 @@ export function RotationPage() {
   }, []);
 
   useEffect(() => {
-    if (source !== 'industry') return;
-    const params = new URLSearchParams(location.search);
-    const code = params.get('industry'), day = params.get('date');
-    if (!code || !/^ti\d{6}$/.test(code) || !day || !Rotation.validDate(day)) return;
-    if (!data.dates.includes(day) && data === initial.data) return;
+    const target = boot.radar;
+    if (!target || radarHandled.current || source !== 'industry') return;
+    const {code, date} = target;
+    if (!data.dates.includes(date) && data === boot.data) return;
+    radarHandled.current = true;
+    setRadarDone(true);
     history.replaceState(null, '', location.pathname);
-    const index = data.dates.indexOf(day);
+    const index = data.dates.indexOf(date);
     if (index < Rotation.historySize || !Rotation.snapshot(data, Rotation.baseCode, index, 5).rows.some(r => r.code === code)) {
       notify('该行业在目标交易日没有完整的轮动数据。');
       return;
@@ -156,10 +247,25 @@ export function RotationPage() {
     setModal({kind: 'detail', code});
   }, [source, data]);
 
+  useEffect(() => {
+    if (!radarDone) return;
+    const pool: Pool = data.sectorNames ? 'industry' : 'etf';
+    const date = data.dates[t];
+    const view: SavedView = table ? 'rows' : 'chart';
+    const saved: SavedState = {pool, date, base, span, q: filter, list: board, view, scope};
+    try { sessionStorage.setItem(stateKey, JSON.stringify(saved)); } catch { /* optional */ }
+    const params = new URLSearchParams({pool, base, span: String(span), list: board, view});
+    if (date) params.set('date', date);
+    if (filter !== null) params.set('q', String(filter));
+    if (scope !== 'all') params.set('scope', scope);
+    const hash = table && location.hash === '#rows' ? '#rows' : '';
+    try { history.replaceState(null, '', location.pathname + '?' + params.toString() + hash); } catch { /* optional */ }
+  }, [radarDone, data, t, base, span, filter, board, table, scope]);
+
   function switchView(asTable: boolean, changes?: boolean) {
     setTable(asTable);
     if (changes != null) {
-      setMovedOnly(changes);
+      setScope(changes ? 'moved' : 'all');
       setFilter(null);
       setQuery('');
       setSort(changes ? 'distance' : 'x');
@@ -176,7 +282,7 @@ export function RotationPage() {
     setT(next.dates.length - 1);
     if (!next.prices[base]) setBase(Rotation.baseCode);
     setFilter(null);
-    setMovedOnly(false);
+    setScope('all');
     setQuery('');
     setModal(null);
   }
@@ -338,7 +444,8 @@ export function RotationPage() {
               <div className="segments" aria-label="对比周期" id="spans" title="仅改变比较日。横轴固定 20 日，纵轴固定 5 日。">
                 {spans.map(v => (
                   <button key={v} data-span={v} className={v === span ? 'active' : ''} aria-pressed={v === span}
-                    onClick={() => setSpan(v)}>{Rotation.periods[v]}</button>
+                    aria-label={Rotation.periods[v]} title={`对比${v}日前`}
+                    onClick={() => setSpan(v)}>{`对比${v}日前`}</button>
                 ))}
               </div>
               {!table && (
@@ -383,14 +490,16 @@ export function RotationPage() {
               ))}
             </div>
             {table && (
-              <TableView rows={rows} span={span} movedOnly={movedOnly} sort={sort} descending={descending}
-                onAll={() => { setMovedOnly(false); setFilter(null); setQuery(''); }}
-                onChanges={() => setMovedOnly(true)}
+              <TableView rows={rows} span={span} scope={scope} sort={sort} descending={descending}
+                onAll={() => { setScope('all'); setFilter(null); setQuery(''); }}
+                onChanges={() => setScope('moved')}
+                onNewLead={() => setScope('newLead')}
+                onKeepLead={() => setScope('keepLead')}
                 onSort={onSort} onSelect={openDetail}/>
             )}
           </section>
           {!table && (
-            <TrackingPanel snap={snap} span={span} focusCode={focusCode} onHoverCode={setFocusCode}
+            <TrackingPanel snap={snap} span={span} view={board} onView={setBoard} focusCode={focusCode} onHoverCode={setFocusCode}
               onSelect={openDetail} onShowAll={changes => switchView(true, changes)}
               onHelp={() => setModal({kind: 'help'})}/>
           )}
@@ -409,7 +518,7 @@ export function RotationPage() {
             <DetailContent row={detail} snap={snap} data={data} base={base} source={source} t={t} span={span}/>
             {data.sectorNames && (t === data.dates.length - 1
               ? <IndustryMembers key={detail.code} code={detail.code} closeDate={snap.date}/>
-              : <p className="note">历史回看不展示当前成分股，以免混入今天的成分关系。</p>)}
+              : <IndustryMembers key={detail.code + snap.date} code={detail.code} closeDate={snap.date} historical/>)}
           </>
         )}
         {modal?.kind === 'source' && (

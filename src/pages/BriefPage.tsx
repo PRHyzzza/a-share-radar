@@ -1,0 +1,154 @@
+import {useEffect, useState} from 'react';
+import {TopBar} from '../components/TopBar.tsx';
+import {Icon} from '../components/Icon.tsx';
+import {Modal} from '../components/Modal.tsx';
+import {areas, type BriefIndex, type BriefView, type Area} from '../shared/brief.ts';
+
+const sections = Object.keys(areas) as Area[];
+const stamp = (n: number) => new Date(n + 28800000).toISOString().slice(0, 19).replace('T', ' ');
+const channel = (m: string) => m.startsWith('workbuddy/') ? 'Claude Code · DeepSeek V4.1 Flash' : 'DeepSeek 官方 · ' + m;
+const message = (e: unknown) => e instanceof Error && /^[一-鿿A-Z]/.test(e.message) ? e.message : '本地服务未响应，请重试。';
+
+async function query<T>(path: string, params?: Record<string, string>, signal?: AbortSignal): Promise<T> {
+  const res = await fetch('/api/brief/' + path + (params ? '?' + new URLSearchParams(params) : ''), {
+    method: 'POST', headers: {'X-Market-Action': 'sync'}, signal: signal ?? AbortSignal.timeout(180000)
+  });
+  const body = await res.json();
+  if (!res.ok) throw Error(body.error || '读取失败，请稍后重试。');
+  return body;
+}
+
+export function BriefPage() {
+  const [index, setIndex] = useState<BriefIndex>({models: [], history: []});
+  const [view, setView] = useState<BriefView>();
+  const [version, setVersion] = useState('');
+  const [model, setModel] = useState('');
+  const [busy, setBusy] = useState('index');
+  const [error, setError] = useState('');
+  const [checkNote, setCheckNote] = useState('');
+  const [modal, setModal] = useState<'source' | 'help'>();
+  const snap = view?.snapshot, reports = view?.reports ?? [], check = view?.check;
+  const report = reports.find(r => r.id === version) ?? reports[0];
+  const existing = reports.find(r => r.model === model);
+  const working = !!busy;
+  useEffect(() => {
+    const ctrl = new AbortController();
+    async function open() {
+      const data = await query<BriefIndex>('index', undefined, ctrl.signal);
+      if (ctrl.signal.aborted) return;
+      setIndex(data);
+      setModel(data.models[0] ?? '');
+      if (data.history.length) {
+        const latest = await query<BriefView>('view', {id: data.history[0].id}, ctrl.signal);
+        if (!ctrl.signal.aborted) setView(latest);
+      }
+    }
+    open().catch(e => { if (!ctrl.signal.aborted) setError(message(e)); })
+      .finally(() => { if (!ctrl.signal.aborted) setBusy(''); });
+    return () => ctrl.abort();
+  }, []);
+
+  async function run(path: 'view' | 'snapshot' | 'generate' | 'check', id = snap?.id ?? '', again = false) {
+    if (working) return;
+    setError('');
+    setCheckNote('');
+    setBusy(path);
+    try {
+      const data = await query<BriefView>(path, path === 'snapshot' ? undefined : path === 'generate'
+        ? {id, model, again: again ? '1' : '0'} : {id});
+      setView(data);
+      if (path === 'generate') setVersion(data.reports.find(r => r.model === model)?.id ?? '');
+      else if (path !== 'check') setVersion('');
+      if (path === 'snapshot') {
+        const updated = await query<BriefIndex>('index');
+        setIndex(updated);
+        if (!updated.models.includes(model)) setModel(updated.models[0] ?? '');
+      }
+    } catch (e) {
+      if (path === 'check') setCheckNote(message(e));
+      else setError(message(e));
+    }
+    finally { setBusy(''); }
+  }
+
+  return <>
+    <TopBar live={!!snap} feedName="本机存档" sourceLabel="查看存档说明" onHelp={() => setModal('help')} onSource={() => setModal('source')}>
+      <a href="./index.html"><Icon name="grid"/>行业轮动</a>
+      <a href="./index.html#rows"><Icon name="list"/>行业明细</a>
+      <a href="./style.html"><Icon name="style"/>市场风格</a>
+      <a href="./radar.html"><Icon name="radar"/>主线雷达</a>
+      <a href="./sentiment.html"><Icon name="activity"/>市场情绪</a>
+    </TopBar>
+    <main className="wrap brief">
+      <section className="headline">
+        <div><h1>收盘研判</h1><p>{snap ? '交易日 ' + snap.date + '　·　保存于 ' + stamp(snap.captured) + ' 北京时间' : '从最近一个已收盘的交易日开始复盘'}</p></div>
+        <div className="bf-actions">
+          {!!index.history.length && <select aria-label="历史快照" value={snap?.id ?? ''} disabled={working} onChange={e => void run('view', e.target.value)}>
+            {index.history.map(s => <option key={s.id} value={s.id}>{s.date} · {stamp(s.captured).slice(11)} · {s.id.slice(0, 6)}</option>)}
+          </select>}
+          <button className="primary" disabled={working} onClick={() => void run('snapshot')}><Icon name="download"/>同步收盘快照</button>
+        </div>
+      </section>
+      {error && <p className="bf-notice" role="alert">{error}{snap && ' 当前仍显示已保存的记录。'}</p>}
+      {working && <p className="bf-notice bf-info" role="status">{{snapshot: '正在同步同花顺行情并核对交易日…', generate: '正在生成研判并逐条校验证据…',
+        check: '正在核对下一交易日收盘价…', index: '正在读取本机存档…', view: '正在读取快照…'}[busy]}</p>}
+      {!snap && !working && <section className="card bf-empty">
+        <h2>先看收盘数据，再决定是否生成研判</h2>
+        <p>同步会读取同花顺行情并在本机保存快照。只有点击生成按钮才会调用模型。</p>
+        <div>{sections.map((a, i) => <div key={a}><b>0{i + 1}</b>{areas[a]}</div>)}</div>
+      </section>}
+      {snap && <>
+        <section className="card bf-tools">
+          <div className="bf-actions">
+            <select aria-label="模型渠道" value={model} disabled={working} onChange={e => setModel(e.target.value)}>
+              {index.models.map(m => <option key={m} value={m}>{channel(m)}</option>)}
+            </select>
+            {existing && report?.id !== existing.id && <button className="inline" onClick={() => setVersion(existing.id)}>查看此模型已有研判</button>}
+            <button className="primary" disabled={working || !model} onClick={() => void run('generate', snap.id, !!existing)}>
+              {existing ? '重新生成并保留旧版' : '生成 AI 研判'}</button>
+            {!!reports.length && <select aria-label="研判版本" value={report.id} disabled={working} onChange={e => setVersion(e.target.value)}>
+              {reports.map((r, i) => <option key={r.id} value={r.id}>第 {reports.length - i} 版 · {stamp(r.generated)}</option>)}
+            </select>}
+          </div>
+          <p>生成会将日期、指标摘要和缺失提示发送给所选模型，可能产生费用。解读仅供复盘，需核对原始证据。</p>
+          <p>快照 {snap.id.slice(0, 8)} · 规则 {snap.rules} · {report ? channel(report.model) + ' · ' + report.prompt : '仅展示本地指标'}</p>
+        </section>
+        {!!snap.warnings.length && <details className="bf-notice" open>
+          <summary>数据提示 · {snap.warnings.length} 项</summary>{snap.warnings.map(w => <p key={w}>{w}</p>)}
+        </details>}
+        <div className="bf-layout">
+          <div className="bf-list">{sections.map((area, i) => {
+            const finding = report?.findings.find(f => f.area === area);
+            const items = snap.evidence.filter(e => e.area === area);
+            return <section className="card bf-group" key={area}>
+              <h2><span>0{i + 1}</span>{areas[area]}</h2>
+              {finding && <div className="bf-finding">{finding.text}{finding.refs.map(id =>
+                <a key={id} href={'#e-' + id} aria-label={'查看证据 ' + id}>{id}</a>)}</div>}
+              {!items.length && <p>没有可核实的收盘样本。</p>}
+              {items.map(e => <div className="bf-item" id={'e-' + e.id} key={e.id} tabIndex={-1}>
+                <b>{e.id}</b><div><strong>{e.label}</strong><span>{e.value}</span><p>{e.detail}</p><small>{e.source}</small></div>
+              </div>)}
+            </section>;
+          })}</div>
+          <aside className="card bf-check"><h2>次日核验</h2>
+            <p>下一交易日收盘后，核对近 5 日涨幅差是否仍为同一方向。持平或反向视为未满足，缺价单列。</p>
+            {check && <p>核验交易日 {check.date}</p>}
+            {!snap.watches.length && <p>没有方向明确的可核验条件。</p>}
+            {snap.watches.map((watch, i) => {
+              const result = check?.results[i];
+              return <div key={watch.evidence}><a href={'#e-' + watch.evidence}>{watch.label}</a>
+                <p>{!result ? '待验证' : result.met === null ? '数据不足' : (result.met ? '已满足' : '未满足') + ' · ' + result.gap?.toFixed(2) + ' 个百分点'}</p></div>;
+            })}
+            {!!snap.watches.length && (!check || check.results.some(r => r.met === null)) &&
+              <button className="inline" disabled={working} onClick={() => void run('check')}>核验下一交易日</button>}
+            {checkNote && <p role="status">{checkNote}</p>}
+          </aside>
+        </div>
+      </>}
+    </main>
+    {modal && <Modal open title={modal === 'source' ? '存档与模型' : '指标说明'} onClose={() => setModal(undefined)}>
+      {modal === 'source' ? <p>本机 .jianwei 目录保存快照和历史版本。同步只读取行情，生成才调用模型。使用已配置的 Claude Code，或在服务端配置 DEEPSEEK_API_KEY 并重启以启用官方接口。</p>
+        : <p>温度按上涨占比和封板率分别加权六成和四成。风格按两个指数的涨幅差计算。主线按池内涨停家数筛选。轮动相对沪深300比较，对比日为五个交易日前。次日条件由本地规则保存，结果不代表预测概率。</p>}
+    </Modal>}
+  </>;
+}

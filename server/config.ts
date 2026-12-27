@@ -13,13 +13,22 @@ export interface ServerConfig {
 const projectRoot = resolve(import.meta.dirname, '..');
 
 // Read only the server settings we need. Do not export .env to child processes.
-export function readConfig(dir: string = projectRoot, env: NodeJS.ProcessEnv = process.env): ServerConfig {
+function settings(dir: string) {
   let file: Record<string, string | undefined> = {};
   try {
     file = parseEnv(readFileSync(join(dir, '.env'), 'utf8'));
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
+  return file;
+}
+
+export function readModelKey(dir = projectRoot, env = process.env): string {
+  return env.DEEPSEEK_API_KEY?.trim() || settings(dir).DEEPSEEK_API_KEY?.trim() || '';
+}
+
+export function readConfig(dir: string = projectRoot, env: NodeJS.ProcessEnv = process.env): ServerConfig {
+  const file = settings(dir);
   const port = Number(env.PORT || file.PORT || 4317);
   if (!Number.isInteger(port) || port < 1 || port > 65535)
     throw Error('PORT 需要是 1 到 65535 之间的整数。');

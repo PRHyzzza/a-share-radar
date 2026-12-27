@@ -1,8 +1,23 @@
 import {temperatureReason, temperatureScore} from '../shared/sentiment-stats.ts';
-import type {BoardStats, MarketSnapshot, SentimentPayload} from '../shared/types.ts';
+import type {BoardLevel, BoardStats, MarketSnapshot, SentimentPayload} from '../shared/types.ts';
 
-export type TrendDay = Pick<BoardStats, 'date' | 'sealed' | 'opened' | 'sealRate'>;
-export type TrendMode = 'count' | 'rate';
+export type TrendDay = Pick<BoardStats, 'date' | 'sealed' | 'opened' | 'sealRate'> & {
+  highest?: number | null;
+  levels?: BoardLevel[];
+};
+export const promotionModes = [
+  {mode: 'two', label: '二板档', tier: 1},
+  {mode: 'three', label: '三板档', tier: 2},
+  {mode: 'four', label: '四板档', tier: 3},
+  {mode: 'five-plus', label: '五板以上', tier: 4}
+] as const;
+export type PromotionMode = (typeof promotionModes)[number]['mode'];
+export type TrendMode = 'count' | 'rate' | 'highest' | PromotionMode | 'temperature';
+export const trendModes: readonly {mode: TrendMode; label: string}[] = [
+  {mode: 'highest', label: '最高板'},
+  ...promotionModes,
+  {mode: 'temperature', label: '历史温度'}
+];
 
 export const levels = ['首板', '二板', '三板', '四板', '五板以上'];
 export const palette = ['#16a578', '#68c3a9', '#a6b5ce', '#f0a266', '#e55950'];
@@ -37,7 +52,8 @@ export function example(): SentimentPayload {
     },
     market: {
       date, timestamp, up: 3459, down: 1726, flat: 102, total: 5287, universe: 5356,
-      median: .71, turnover: 1856732000000, bins: [46, 137, 314, 1229, 102, 2431, 637, 225, 166]
+      median: .71, turnover: 1856732000000, bins: [46, 137, 314, 1229, 102, 2431, 637, 225, 166],
+      turnoverCoverage: {valid: 5287, total: 5287}
     },
     warnings: []
   };
@@ -45,11 +61,59 @@ export function example(): SentimentPayload {
 
 export function sampleHistory(): TrendDay[] {
   const dates = ['11-25', '11-26', '11-27', '11-30', '12-01', '12-02', '12-03', '12-04', '12-07', '12-08'];
+  const highest = [5, 6, 4, 7, 8, 5, 4, 4, 6, 8];
+  const rates = [
+    [.30, .35, .28, .40, .45, .33, .25, .29, .38, .42],
+    [.25, .30, .20, .35, .40, .25, .18, .22, .33, .36],
+    [.20, .25, .17, .30, .33, .20, .15, .18, .28, .30],
+    [.40, .45, .33, .50, .55, .40, .30, .35, .45, .50]
+  ];
   return dates.map((day, i) => {
     const sealed = [39, 52, 44, 61, 76, 51, 37, 43, 57, 68][i];
     const opened = [28, 22, 24, 18, 26, 31, 34, 26, 21, 23][i];
-    return {date: '2026-' + day, sealed, opened, sealRate: sealed / (sealed + opened)};
+    const counts = [Math.round(sealed * .65), Math.round(sealed * .18), Math.round(sealed * .08),
+      Math.round(sealed * .04), Math.max(1, Math.round(sealed * .05))];
+    return {
+      date: '2026-' + day, sealed, opened, sealRate: sealed / (sealed + opened), highest: highest[i],
+      levels: levels.map((_, j) => ({level: j + 1, count: counts[j], rate: j ? rates[j - 1][i] : null}))
+    };
   });
+}
+
+export function sampleTemperatures(): Record<string, number> {
+  const values = [42, 50, 47, 58, 66, 52, 40, 46, 57, 69];
+  const map: Record<string, number> = {};
+  sampleHistory().forEach((day, i) => { map[day.date] = values[i]; });
+  return map;
+}
+
+/** Weighted score contributions when the composite temperature is available. */
+export function scoreParts(data: Pick<SentimentPayload, 'market' | 'board'> | null | undefined): {up: number; seal: number} | null {
+  if (scoreOf(data) == null) return null;
+  const m = data!.market!, b = data!.board!;
+  return {up: 60 * m.up / m.total, seal: 40 * b.sealRate!};
+}
+
+export const fmtPoints = (v: number | null | undefined) => v == null ? '—' : String(Number(v.toFixed(1)));
+
+/** Value plotted for a trend mode; null marks an unknown point that breaks the line. */
+export function trendValue(day: TrendDay | undefined, mode: TrendMode,
+  temperatures: Record<string, number> = {}): number | null {
+  if (!day) return null;
+  if (mode === 'rate') return validRate(day.sealRate);
+  if (mode === 'highest') {
+    return typeof day.highest === 'number' && Number.isFinite(day.highest) && day.highest >= 0 ? day.highest : null;
+  }
+  if (mode === 'temperature') {
+    const v = temperatures[day.date];
+    return typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 100 ? v : null;
+  }
+  const tier = promotionModes.find(row => row.mode === mode);
+  return tier ? validRate(day.levels?.find(row => row.level === tier.tier + 1)?.rate) : null;
+}
+
+function validRate(v: number | null | undefined): number | null {
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1 ? v : null;
 }
 
 export function scoreOf(data: Pick<SentimentPayload, 'market' | 'board'> | null | undefined): number | null {

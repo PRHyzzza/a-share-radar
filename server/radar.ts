@@ -22,6 +22,8 @@ export async function radar(key: string, pool: Pool, get?: GetJson, now = Date.n
   if (up.kind !== 'up' || broken.kind !== 'break' || up.date !== date || broken.date !== date)
     throw Error('涨停或炸板池与统计日期不一致。');
   const warnings: string[] = [];
+  if (date === shDate(now) && now < Date.parse(date + 'T09:25:00+08:00'))
+    warnings.push('盘前个股池可能沿用上一交易日的数据，暂不据此判断今日主线。');
   if (date !== dates.at(-1)) warnings.push('最新涨停统计仍为 ' + date + '，未混入其他交易日的行情。');
   if (stats.sealed !== up.total || stats.opened !== broken.total)
     warnings.push('同花顺涨停统计与个股池家数不同，本页按个股池计算。');
@@ -38,7 +40,8 @@ export async function radar(key: string, pool: Pool, get?: GetJson, now = Date.n
   if (!prior) warnings.push('上一交易日涨停池不可用，暂不计算热度变化。');
   const result = await loadGroups(key, date, up.items, broken.items, prior, get);
   result.warnings.push(...warnings);
-  return {...result, dailyDate: date <= shDate(windowAt(now).end) ? date : dates[at - 1] ?? null};
+  return {...result, ready: [stats.timestamp, up.timestamp, broken.timestamp],
+    dailyDate: date <= shDate(windowAt(now).end) ? date : dates[at - 1] ?? null};
 }
 
 export async function conceptCatalog(key: string, get?: GetJson): Promise<SectorRef[]> {

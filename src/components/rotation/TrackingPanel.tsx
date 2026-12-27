@@ -1,20 +1,21 @@
-import {useState} from 'react';
 import {groups, periods} from '../../shared/rotation.ts';
 import {Icon} from '../Icon.tsx';
 import {Chip} from '../Chip.tsx';
 import type {Snapshot, Span} from '../../shared/types.ts';
 
+export type TrackView = 'movers' | 'roundTrips' | 'streak';
+
 interface Props {
   snap: Snapshot;
   span: Span;
+  view: TrackView;
   focusCode: string | null;
+  onView: (view: TrackView) => void;
   onHoverCode: (code: string | null) => void;
   onSelect: (code: string) => void;
   onShowAll: (changes: boolean) => void;
   onHelp: () => void;
 }
-
-type TrackView = 'movers' | 'roundTrips' | 'streak';
 
 const views: [TrackView, string, string, string][] = [
   ['movers', '跨象限', 'trackMovers', '跨象限行业榜'],
@@ -22,8 +23,7 @@ const views: [TrackView, string, string, string][] = [
   ['streak', '持续天数', 'trackStreak', '当前象限连续交易日榜']
 ];
 
-export function TrackingPanel({snap, span, focusCode, onHoverCode, onSelect, onShowAll, onHelp}: Props) {
-  const [view, setView] = useState<TrackView>('movers');
+export function TrackingPanel({snap, span, view, focusCode, onView, onHoverCode, onSelect, onShowAll, onHelp}: Props) {
   const movers = snap.movers.slice(0, 6);
   const trips = snap.rows.filter(r => r.roundTrips > 0)
     .sort((a, b) => b.roundTrips - a.roundTrips || b.switches - a.switches ||
@@ -51,7 +51,7 @@ export function TrackingPanel({snap, span, focusCode, onHoverCode, onSelect, onS
         {views.map(([key, label, id, title]) => (
           <button key={key} id={id} role="tab" title={title} data-view={key}
             aria-selected={view === key} className={view === key ? 'active' : ''}
-            style={{padding: '3px 10px', fontSize: 12}} onClick={() => setView(key)}>{label}</button>
+            style={{padding: '3px 10px', fontSize: 12}} onClick={() => onView(key)}>{label}</button>
         ))}
       </div>
       <p id="trackCaption">{caption}</p>

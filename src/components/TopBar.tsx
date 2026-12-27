@@ -17,7 +17,10 @@ export function TopBar({feedName, live, onHelp, onSource, sourceLabel = '选择�
         <a className="brand" href="./index.html" aria-label="见微首页">
           <img src="./mark.svg" width="32" height="32" alt=""/>见微
         </a>
-        <nav aria-label="视图">{children}</nav>
+        <nav aria-label="视图">{children}
+          <a href="./brief.html" className={location.pathname.endsWith('/brief.html') ? 'active' : undefined}
+            aria-current={location.pathname.endsWith('/brief.html') ? 'page' : undefined}><Icon name="brief"/>AI 研判</a>
+        </nav>
         <div className="tools">
           <button id="help" aria-label="指标说明" onClick={onHelp}><Icon name="help"/><span>指标说明</span></button>
           <span className="divider"></span>

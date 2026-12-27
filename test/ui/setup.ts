@@ -32,5 +32,7 @@ URL.revokeObjectURL = () => {};
 afterEach(() => {
   cleanup();
   localStorage.clear();
+  sessionStorage.clear();
+  history.replaceState(null, '', '/');
   document.body.className = '';
 });

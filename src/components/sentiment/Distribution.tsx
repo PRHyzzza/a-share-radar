@@ -1,8 +1,9 @@
-import {bins, fmt, sign} from '../../lib/sentiment.ts';
+import {bins, fmt, pct, sign} from '../../lib/sentiment.ts';
 import type {MarketSnapshot} from '../../shared/types.ts';
 
 export function Distribution({market}: {market: MarketSnapshot | null}) {
   const m = market;
+  const coverage = m?.turnoverCoverage;
   let body;
   if (!m) {
     body = <p className="missing">全市场快照不可用</p>;
@@ -34,6 +35,9 @@ export function Distribution({market}: {market: MarketSnapshot | null}) {
           <span>涨跌幅中位数 <b>{sign(m.median)}</b></span>
           <span>涨跌比 <b>{m.down ? (m.up / m.down).toFixed(2) : '—'}</b></span>
           <span title={m.turnover == null ? '部分成交记录金额缺失，不展示不完整总额' : undefined}>成交额 <b>{m.turnover == null ? '—' : fmt(Math.round(m.turnover / 1e8)) + ' 亿'}</b></span>
+          {coverage && (
+            <span id="turnoverCoverage" title="有成交股票中成交额有效家数 / 有成交的应有样本家数">成交额覆盖 <b>{fmt(coverage.valid)} / {fmt(coverage.total)}</b>{coverage.total > 0 ? '（' + pct(coverage.valid / coverage.total) + '）' : '（—）'}</span>
+          )}
         </div>
       </>
     );

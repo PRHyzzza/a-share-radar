@@ -1,10 +1,11 @@
-import {bandOf, labels, palette, pct, scoreNote, scoreOf} from '../../lib/sentiment.ts';
+import {bandOf, fmtPoints, labels, palette, pct, scoreNote, scoreOf, scoreParts} from '../../lib/sentiment.ts';
 import type {SentimentPayload} from '../../shared/types.ts';
 
 export function Gauge({state}: {state: SentimentPayload}) {
   const score = scoreOf(state);
   const band = bandOf(score);
   const note = scoreNote(state);
+  const parts = score == null ? null : scoreParts(state);
   const point = (v: number, r: number) => {
     const rad = Math.PI * (v / 100 - 1);
     return (150 + r * Math.cos(rad)).toFixed(2) + ' ' + (132 + r * Math.sin(rad)).toFixed(2);
@@ -26,8 +27,18 @@ export function Gauge({state}: {state: SentimentPayload}) {
     <>
       <div id="dial" dangerouslySetInnerHTML={{__html: dial}} />
       <div id="composition">
-        <span>上涨占比 <b>{pct(m ? m.up / m.total : null)}</b></span>
-        <span>封板率 <b>{pct(state.board?.sealRate)}</b></span>
+        <span className="comp">
+          <span>上涨占比 <b>{pct(m ? m.up / m.total : null)}</b></span>
+          {parts && (
+            <em className="contribution" data-part="up" title={'60 × ' + pct(m ? m.up / m.total : null)}>贡献 {fmtPoints(parts.up)} 分</em>
+          )}
+        </span>
+        <span className="comp">
+          <span>封板率 <b>{pct(state.board?.sealRate)}</b></span>
+          {parts && (
+            <em className="contribution" data-part="seal" title={'40 × ' + pct(state.board?.sealRate)}>贡献 {fmtPoints(parts.seal)} 分</em>
+          )}
+        </span>
       </div>
       {note && <p id="scoreNote" className="sub" style={{textAlign: 'center', marginTop: '8px'}}>{note}</p>}
     </>

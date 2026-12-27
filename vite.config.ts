@@ -12,6 +12,7 @@ export default defineConfig(({mode}) => {
   return {
     plugins: [react()],
     server: {
+      fs: {deny: ['.env', '.env.*', '*.{crt,pem}', '**/.git/**', '**/.jianwei/**']},
       host: devHost,
       port: devPort,
       strictPort: true,
@@ -34,6 +35,7 @@ export default defineConfig(({mode}) => {
       rollupOptions: {
         input: {
           main: path.resolve(import.meta.dirname, 'index.html'),
+          brief: path.resolve(import.meta.dirname, 'brief.html'),
           radar: path.resolve(import.meta.dirname, 'radar.html'),
           style: path.resolve(import.meta.dirname, 'style.html'),
           sentiment: path.resolve(import.meta.dirname, 'sentiment.html'),

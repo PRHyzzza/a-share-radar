@@ -1,5 +1,5 @@
 import {validDate} from './rotation.ts';
-import type {BoardLevel, BoardStats, BreadthStats, MarketSnapshot} from './types.ts';
+import type {BoardLevel, BoardStats, BreadthStats, MarketSnapshot, SnapshotRow} from './types.ts';
 
 const pageLevels = ['one', 'two', 'three', 'four', 'five_plus'];
 
@@ -72,6 +72,20 @@ export function breadth(rows: any[]): BreadthStats {
   return {total, up, down, flat: total - up - down, median, turnover, bins};
 }
 
+/** Valid turnover amount coverage among unique traded stocks, independent of price change. */
+export function turnoverCoverage(rows: SnapshotRow[]): {valid: number; total: number} {
+  const seen = new Set<string>();
+  let valid = 0, total = 0;
+  for (const row of rows) {
+    if (!row || typeof row.thscode !== 'string' || !row.thscode || seen.has(row.thscode)) continue;
+    if (typeof row.volume !== 'number' || !Number.isFinite(row.volume) || row.volume <= 0) continue;
+    seen.add(row.thscode);
+    total++;
+    if (typeof row.turnover === 'number' && Number.isFinite(row.turnover) && row.turnover >= 0) valid++;
+  }
+  return {valid, total};
+}
+
 // Engineering policy, not an exchange rule: intraday sources more than 15 minutes apart
 // are treated as different points in the session and are not combined into one score.
 export const INTRADAY_GAP_MS = 15 * 60 * 1000;
@@ -89,6 +103,9 @@ export function temperatureReason(board: BoardStats | null | undefined, market: 
   if (!market) return '缺少全市场快照，暂不评分。';
   if (board.date !== market.date) return '涨停统计与全市场快照日期不同，暂不评分。';
   if (market.calendarVerified === false) return '交易日历不可用，快照交易日未核实，暂不评分。';
+  const auctionEnd = Date.parse(market.date + 'T09:25:00+08:00');
+  if (Math.min(board.timestamp, market.earliestTimestamp ?? market.timestamp) < auctionEnd)
+    return '开盘竞价尚未结束，盘前行情可能沿用上一交易日，暂不评分。';
   if (board.sealRate == null) return '涨停统计缺少封板率，暂不评分。';
   if (!(market.total > 0)) return '全市场快照缺少有效家数，暂不评分。';
   const earliest = market.earliestTimestamp ?? market.timestamp;

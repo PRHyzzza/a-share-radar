@@ -146,6 +146,8 @@ export interface MarketSnapshot extends BreadthStats {
   latestTimestamp?: number;
   /** False when the trading calendar was unavailable and the snapshot date is unverified. */
   calendarVerified?: boolean;
+  /** Traded stocks with a valid turnover amount / all traded stocks in the snapshot. */
+  turnoverCoverage?: {valid: number; total: number};
 }
 
 /** Raw snapshot row passed only to the server-side callback, never to the browser. */
@@ -171,4 +173,6 @@ export interface HistoryPayload {
   missing?: string[];
   /** Explanation when some history sessions are missing. */
   warnings?: string[];
+  /** Historical composite temperature by trade date; absent dates are unknown. */
+  temperatures?: Record<string, number>;
 }

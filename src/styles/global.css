@@ -177,7 +177,9 @@ summary{cursor:pointer;color:var(--blue)}
 .rows .summary{margin-top:0;border-bottom:1px solid var(--line)}
 .search{padding:0 10px;height:34px;gap:7px}
 .search input{width:132px;border:0;outline:none}
-.filters{padding:18px 24px;gap:8px;font-size:13px;color:var(--muted)}
+.filters{padding:18px 24px;gap:8px;font-size:13px;color:var(--muted);flex-wrap:wrap}
+.filter-rule{display:flex;flex-wrap:wrap;gap:2px 16px;padding:0 24px 13px;font-size:12px;color:var(--muted)}
+.filter-rule b{font-weight:600;color:#526178}
 .filters button{padding:5px 10px;border-radius:6px}
 .filters .active{background:#edf3ff;color:var(--blue);font-weight:600}
 #found{margin-left:auto}
@@ -226,7 +228,7 @@ tbody tr:hover{background:#f7faff}
   #tiles{gap:10px}.tile{padding:13px;display:block}.tile .index-name{font-size:13px}.tile strong{font-size:18px;display:inline-block;margin-right:5px}
   .tile .change{font-size:12px;display:inline-block}.chartlet{display:block;max-width:100%;margin-top:3px}.chartlet small{text-align:left}
   footer{flex-direction:column;gap:3px;font-size:11px}.search{width:100%}.search input{width:100%}th,td{padding:11px 13px}
-  .filters{padding:12px}.modal-head,#content{padding:17px}.icon{width:16px;height:16px}
+  .filters{padding:12px}.filter-rule{padding:0 12px 10px}.modal-head,#content{padding:17px}.icon{width:16px;height:16px}
 }
 @media(max-width:520px){
   .date-label .icon{display:none}.controls{gap:8px}.chart-tools{width:100%;justify-content:space-between;padding:2px 2px 0}.segments{margin-left:auto}.segments button{padding:4px 12px}
@@ -242,4 +244,7 @@ tbody tr:hover{background:#f7faff}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 
 nav a{display:inline-flex;align-items:center;justify-content:center;text-decoration:none;white-space:nowrap}nav a:hover,nav a.active{color:var(--blue)}
+@media(min-width:781px) and (max-width:1200px){header .topbar nav{gap:16px;margin-left:22px}header .topbar .tools{gap:12px}}
+@media(min-width:781px) and (max-width:1040px){header .topbar nav .icon,header #help span{display:none}}
+@media(max-width:520px){header .topbar nav :is(a,button){font-size:clamp(11px,3vw,14px)}header .topbar nav{overflow-x:auto}}
 @media(max-width:780px){.topbar{height:auto;min-height:56px;flex-wrap:wrap;padding-top:8px}.topbar nav{order:3;margin:3px 0 0;width:100%;height:41px;justify-content:space-around;gap:0}.topbar nav :is(button,a){flex:1;font-size:14px}.topbar nav .icon{display:inline-block;width:16px;height:16px}.topbar .brand{font-size:19px;gap:7px}}

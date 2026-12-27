@@ -150,9 +150,9 @@ export function plot(snap: Snapshot, w: number, h: number, {trace = true, filter
     captions += text(left - (small ? 5 : 10), y + 4, v, small ? 10 : 11.5, '#738097', 400, 'end');
   }
   grid += line(left, cy, right, cy, '#99a7ba', 1.1) + line(cx, top, cx, bottom, '#99a7ba', 1.1);
-  captions += text(cx, h - 6, '相对强度偏离（%）', small ? 11 : 13, '#627087', 500);
+  captions += text(cx, h - 6, '20日相对强度（%）', small ? 11 : 13, '#627087', 500);
   const axisX = slim ? 10 : small ? 13 : 18;
-  captions += text(axisX, cy, '相对动量（百分点）', small ? 11 : 13, '#627087', 500, 'middle', 'transform="rotate(-90 ' + axisX + ' ' + cy + ')"');
+  captions += text(axisX, cy, '5日超额（百分点）', small ? 11 : 13, '#627087', 500, 'middle', 'transform="rotate(-90 ' + axisX + ' ' + cy + ')"');
   for (const p of positions) {
     const {x, y, r, prominent, prev, item} = p;
     const color = colors[item.q].dot;

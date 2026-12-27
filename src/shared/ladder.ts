@@ -94,8 +94,14 @@ export function parseLadderPayload(value: unknown): LadderPayload | null {
     parsedDays.push({date, stocks: parsedStocks});
   }
 
-  parsedDays.sort((a, b) => b.date.localeCompare(a.date));
-  return {timestamp, days: parsedDays};
+  return orderedLadder(timestamp, parsedDays);
+}
+
+/** Only used on freshly parsed rows. The newest session has no observable next day. */
+export function orderedLadder(timestamp: number, days: LadderDay[]): LadderPayload {
+  days.sort((a, b) => b.date.localeCompare(a.date));
+  for (const stock of days[0]?.stocks ?? []) stock.next = null;
+  return {timestamp, days};
 }
 
 export function isLadderPayload(value: unknown): value is LadderPayload {
@@ -125,13 +131,15 @@ export function ladderPromotions(days: readonly LadderDay[]): LadderPromotionSta
   const totals = new Map<LadderTierKey, {promoted: number; broken: number; unknown: number}>();
   for (const tier of ladderTiers) totals.set(tier.key, {promoted: 0, broken: 0, unknown: 0});
 
+  const latest = days.reduce((last, d) => d.date > last ? d.date : last, '');
   for (const day of days) {
     for (const stock of day.stocks) {
       const key = ladderTierOf(stock.level);
       if (!key) continue;
       const total = totals.get(key);
       if (!total) continue;
-      if (stock.next === true) total.promoted++;
+      if (day.date === latest) total.unknown++;
+      else if (stock.next === true) total.promoted++;
       else if (stock.next === false) total.broken++;
       else total.unknown++;
     }
@@ -176,28 +184,17 @@ export function demoLadder(): LadderPayload {
     cursor.setUTCDate(cursor.getUTCDate() - 1);
   }
 
+  // A simulated promotion must also appear one level higher on the next day.
   const days: LadderDay[] = dates.map((date, dayIndex) => {
-    const topLevel = 7 + ((dayIndex + 2) % 3);
-    const levels: Array<{level: number; count: number}> = [
-      {level: 2, count: 6 + dayIndex % 3},
-      {level: 3, count: 3 + (dayIndex + 1) % 3},
-      {level: 4, count: 2 + dayIndex % 2},
-      {level: 5, count: 1 + (dayIndex + 2) % 2},
-      {level: 6, count: dayIndex % 3 === 0 ? 1 : 0},
-      {level: topLevel, count: 1}
-    ];
     const stocks: LadderStock[] = [];
-    let slot = (dayIndex * 5) % demoPool.length;
-    let row = 0;
-    for (const {level, count} of levels) {
-      for (let i = 0; i < count; i++, row++, slot = (slot + 1) % demoPool.length) {
-        const base = demoPool[slot];
-        let next: boolean | null;
-        if (dayIndex === 0) next = null;
-        else if ((dayIndex + row) % 13 === 0) next = null;
-        else next = ((dayIndex * 7 + row * 3 + level * 2) % 10) < 4 + Math.floor(Math.min(level, 9) / 2);
-        stocks.push({code: base.code, name: base.name, level, next});
-      }
+    for (let age = 0; age < 8; age++) {
+      const cohort = dayIndex + age;
+      const lengths = [1, 1, 2, 3, 4, 5 + cohort % 4];
+      lengths.forEach((length, i) => {
+        if (age >= length) return;
+        const base = demoPool[(cohort * 6 + i) % demoPool.length];
+        stocks.push({...base, level: age + 2, next: dayIndex ? age + 1 < length : null});
+      });
     }
     return {date, stocks};
   });

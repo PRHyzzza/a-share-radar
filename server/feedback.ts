@@ -19,14 +19,17 @@ async function auctions(key: string, codes: string[], date: string, get?: GetJso
     const data = await fuyaoData(key, 'a-share/auction/snapshot', {
       thscodes: batch.join(','), stage: 'final'
     }, '集合竞价', signal, get);
-    if (!Number.isSafeInteger(data?.timestamp) || shDate(data.timestamp) !== date ||
-        data.auction_phase !== 'final' || data.data_status !== 'ready' || !Array.isArray(data.item))
+    // The documented example and the live service use different terminal states.
+    const final = (data?.auction_phase === 'final' && data.data_status === 'ready') ||
+      (data?.auction_phase === 'closed' && data.data_status === 'final');
+    if (!final || !Number.isSafeInteger(data.timestamp) || shDate(data.timestamp) !== date ||
+        data.timestamp < Date.parse(date + 'T09:25:00+08:00') || !Array.isArray(data.item))
       throw Error('当日竞价终态尚未就绪。');
     const seen = new Set<string>();
     for (const row of data.item) {
       if (!batch.includes(row?.thscode) || seen.has(row.thscode)) throw Error('竞价快照代码不匹配或重复。');
       seen.add(row.thscode);
-      if (Number.isFinite(row.auction_pct) && row.auction_volume !== 0)
+      if (Number.isFinite(row.auction_pct) && Number.isFinite(row.auction_volume) && row.auction_volume > 0)
         values.set(row.thscode, row.auction_pct);
     }
   }
@@ -38,10 +41,11 @@ async function auctions(key: string, codes: string[], date: string, get?: GetJso
 export async function loadFeedback(key: string, date: string, sources: Sources,
   get?: GetJson, now = Date.now()): Promise<FeedbackPayload> {
   const {market, quotes, previous, beforePrevious} = await sources.tape();
-  if (!market.calendarVerified || !previous || previous >= date)
+  if (!market.calendarVerified || !previous || previous >= market.date)
     throw Error('无法核实上一交易日，请刷新行情后重试。');
   if (market.date !== date) throw Error('行情快照交易日已变化，请先刷新市场情绪。');
-  if (market.timestamp < Date.parse(date + 'T09:25:00+08:00')) throw Error('当日开盘行情尚未就绪。');
+  if ((market.earliestTimestamp ?? market.timestamp) < Date.parse(date + 'T09:25:00+08:00'))
+    throw Error('当日开盘行情尚未就绪。');
 
   const warnings: string[] = [];
   async function optional<T>(label: string, read: () => Promise<T>): Promise<T | null> {
@@ -66,10 +70,21 @@ export async function loadFeedback(key: string, date: string, sources: Sources,
   const failures = await optional('昨日断板', async () => {
     const {days} = await sources.ladder();
     const day = days.find(d => d.date === beforePrevious);
-    if (!day || !days.some(d => d.date === previous)) throw Error('天梯未覆盖所需的相邻交易日。');
+    const yesterday = days.find(d => d.date === previous);
+    if (!day || !yesterday || days.indexOf(day) !== days.indexOf(yesterday) + 1)
+      throw Error('天梯未覆盖所需的相邻交易日。');
+    if (up) {
+      const streaks = new Map(up.items.filter(r => r.continue_day_cnt >= 2).map(r => [r.thscode, r.continue_day_cnt]));
+      if (streaks.size !== yesterday.stocks.length || yesterday.stocks.some(s => streaks.get(s.code) !== s.level))
+        warnings.push('昨日涨停池中连板 ' + streaks.size + ' 只，天梯 ' + yesterday.stocks.length +
+          ' 只，两者名单或板数不同。上涨比例按涨停池统计，断板按天梯统计。');
+    }
     if (day.stocks.some(s => s.next === null)) warnings.push('昨日断板仅计入已确认未续封的个股。');
     if (day.stocks.length && day.stocks.every(s => s.next === null)) return null;
-    return day.stocks.filter(s => s.next === false);
+    const failed = day.stocks.filter(s => s.next === false);
+    if (failed.some(s => up?.items.some(r => r.thscode === s.code)))
+      throw Error('断板名单与昨日涨停池冲突，暂停计算。');
+    return failed;
   });
   if (!up && !open && !failures) throw Error(warnings.join(' '));
   const down = up?.items.length ? await pool(date, 'down', '今日跌停') : null;

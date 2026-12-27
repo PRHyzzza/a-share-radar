@@ -166,8 +166,15 @@ export async function daily(key: string, industry: boolean, get: GetJson = reque
 
 export function parseTradingDates(data: any): string[] {
   if (!Array.isArray(data?.item)) return [];
-  return [...new Set<string>(data.item.map((i: any) => String(i?.date).replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3')))]
-    .filter(R.validDate).sort();
+  const dates = new Set<string>();
+  for (const row of data.item) {
+    const date = String(row?.date).replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3');
+    if (!R.validDate(date) || (row.date_ms != null &&
+        (!Number.isSafeInteger(row.date_ms) || shDate(row.date_ms) !== date)))
+      throw Error('交易日历日期无效或与时间戳不一致。');
+    dates.add(date);
+  }
+  return [...dates].sort();
 }
 
 export async function tencent(get: GetJson = request, now: number = Date.now()): Promise<MarketData> {

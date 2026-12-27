@@ -44,7 +44,8 @@ test('Feedback uses the prior session, joins by code, keeps zero and only counts
     assert.equal(url.searchParams.get('stage'), 'final');
     assert.equal(url.searchParams.get('thscodes')?.split(',').length, 6);
     return ok({timestamp: now, auction_phase: 'final', data_status: 'ready',
-      item: [{thscode: '000002.SZ', auction_pct: 0}, {thscode: '600001.SH', auction_pct: 1.45}]});
+      item: [{thscode: '000002.SZ', auction_pct: 0, auction_volume: 10},
+        {thscode: '600001.SH', auction_pct: 1.45, auction_volume: 20}]});
   };
   const result = await loadFeedback('test', date, sources, get, now);
   assert.equal(result.previous, previous);
@@ -89,7 +90,7 @@ test('Feedback splits auctions into batches of 100 and tolerates unavailable poo
     const codes = new URL(raw).searchParams.get('thscodes')!.split(',');
     batches.push(codes.length);
     return ok({timestamp: now, data_status:'ready', auction_phase:'final',
-      item:codes.map(thscode => ({thscode, auction_pct:2}))});
+      item:codes.map(thscode => ({thscode, auction_pct:2, auction_volume:10}))});
   }, now);
   assert.deepEqual(batches, [100,1]);
   assert.equal(result.sealed?.[100].auction, 2);

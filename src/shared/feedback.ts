@@ -1,3 +1,4 @@
+import {validDate} from './rotation.ts';
 // Shared contract for "昨日涨停今日反馈" (yesterday limit-up feedback today).
 // Used by both the Node.js server and the browser component.
 
@@ -139,7 +140,7 @@ function readStock(raw: unknown): FeedbackStock | null {
   if (typeof name !== 'string' || !name.trim()) return null;
   if (!nullableFinite(change) || !nullableFinite(auction)) return null;
   if (down !== null && typeof down !== 'boolean') return null;
-  if (!nullableFinite(streak)) return null;
+  if (streak !== null && (typeof streak !== 'number' || !Number.isSafeInteger(streak) || streak < 0)) return null;
   return {code, name, change, auction, down, streak};
 }
 
@@ -162,8 +163,9 @@ export function readFeedback(body: unknown, date: string): FeedbackPayload | nul
   if (!body || typeof body !== 'object') return null;
   const raw = body as Record<string, unknown>;
   const {previous, timestamp, warnings: rawWarnings} = raw;
-  if (raw.date !== date || typeof previous !== 'string') return null;
-  if (typeof timestamp !== 'number' || !Number.isSafeInteger(timestamp) || timestamp < 0) return null;
+  if (raw.date !== date || !validDate(date) || typeof previous !== 'string' ||
+      !validDate(previous) || previous >= date) return null;
+  if (typeof timestamp !== 'number' || !Number.isSafeInteger(timestamp) || timestamp <= 0) return null;
   if (!Array.isArray(rawWarnings)) return null;
   const warnings: string[] = [];
   for (const warning of rawWarnings) {
@@ -219,8 +221,8 @@ export function demoFeedback(date: string): FeedbackPayload {
     previous: previousWeekday(date),
     timestamp: Number.isFinite(parsed) ? parsed : 0,
     sealed: sampleSealed.map(row => ({...row})),
-    broken: sampleBroken.map(row => ({...row})),
-    failed: sampleFailed.map(row => ({...row})),
+    broken: sampleBroken.map(row => ({...row, auction: null, streak: null})),
+    failed: sampleFailed.map(row => ({...row, auction: null, streak: null})),
     warnings: []
   };
 }

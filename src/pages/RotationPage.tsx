@@ -337,6 +337,7 @@ export function RotationPage() {
               <span>大小 · {data.sectorNames ? '行业指数' : 'ETF'}成交额</span>
               <span>深浅 · 对比前 20 日均额</span>
               <span><i/><i/><i/> 0.5 / 1 / 2 倍及以上</span>
+              {snap.rows.some(row => row.amountRatio === null) && <span>灰点缺成交额，最浅色缺额比</span>}
             </div>}
             <div id="summary" className="summary" aria-label="按象限筛选行业">
               {Rotation.groups.map((name, q) => (

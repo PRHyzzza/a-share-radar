@@ -31,7 +31,7 @@ const response = (item: unknown, overrides: Record<string, unknown> = {}) => ({
   timestamp: now,
   window: {
     length: 30,
-    date_list: ['20250620', '20250619', '20250618'],
+    date_list: ['20250620', '20250619', '20250618'].slice(0, Array.isArray(item) ? item.length : 0),
     board_caps: {two_board: 1, three_board: 1, four_board: 1, five_board: 1, six_board: 1, seven_over: 1}
   },
   item,
@@ -73,11 +73,11 @@ test('loads the single ladder endpoint without params and maps all tiers to the 
     date: '2025-06-20',
     stocks: [
       {code: '603986.SH', name: '示例603', level: 2, next: null},
-      {code: '000002.SZ', name: '示例000', level: 2, next: true},
-      {code: '600004.SH', name: '示例600', level: 4, next: false},
-      {code: '600005.SH', name: '示例600', level: 5, next: true},
-      {code: '600006.SH', name: '示例600', level: 6, next: false},
-      {code: '300007.SZ', name: '示例300', level: 9, next: true}
+      {code: '000002.SZ', name: '示例000', level: 2, next: null},
+      {code: '600004.SH', name: '示例600', level: 4, next: null},
+      {code: '600005.SH', name: '示例600', level: 5, next: null},
+      {code: '600006.SH', name: '示例600', level: 6, next: null},
+      {code: '300007.SZ', name: '示例300', level: 9, next: null}
     ]
   });
   assert.deepEqual(out.days[1], {
@@ -96,18 +96,18 @@ test('keeps every row even when board_caps suggests a smaller display count', as
   const sevenOver = [
     row('300101.SZ', 7, true), row('300102.SZ', 8, false), row('300103.SZ', 12, null)
   ];
-  const payload = response([day('2025-06-20', {two_board: twoBoard, seven_over: sevenOver})], {
+  const payload = response([day('2025-06-20'), day('2025-06-19', {two_board: twoBoard, seven_over: sevenOver})], {
     window: {
       length: 30,
-      date_list: ['20250620'],
+      date_list: ['20250620', '20250619'],
       board_caps: {two_board: 1, seven_over: 1, total: 1}
     }
   });
   const out = await loadLadder('k', async () => ok(payload));
-  assert.equal(out.days[0].stocks.length, 11);
-  assert.equal(out.days[0].stocks.filter(s => s.level === 2).length, 8);
-  assert.deepEqual(out.days[0].stocks.filter(s => s.level >= 7).map(s => s.level), [7, 8, 12]);
-  assert.deepEqual(out.days[0].stocks.filter(s => s.level >= 7).map(s => s.next), [true, false, null]);
+  assert.equal(out.days[1].stocks.length, 11);
+  assert.equal(out.days[1].stocks.filter(s => s.level === 2).length, 8);
+  assert.deepEqual(out.days[1].stocks.filter(s => s.level >= 7).map(s => s.level), [7, 8, 12]);
+  assert.deepEqual(out.days[1].stocks.filter(s => s.level >= 7).map(s => s.next), [true, false, null]);
 });
 
 test('sorts days newest first even when upstream item order differs', async () => {
@@ -133,10 +133,9 @@ test('supports empty boards, empty item lists and omitted empty buckets', async 
     {code: '600001.SH', name: '示例600', level: 2, next: null}
   ]);
 
-  const noItems = await loadLadder('k', async () => ok(response([], {
+  await assert.rejects(loadLadder('k', async () => ok(response([], {
     window: {length: 30, date_list: ['20250620', '20250619'], board_caps: {}}
-  })));
-  assert.deepEqual(noItems, {timestamp: now, days: []});
+  }))), /不完整/);
 
   const emptyWindow = await loadLadder('k', async () => ok({
     timestamp: now, window: {length: 0, date_list: [], board_caps: {}}, item: []
@@ -382,6 +381,10 @@ test('demo ladder is local, deterministic, 30 days newest-first and keeps latest
       assert.ok(stock.next === true || stock.next === false || stock.next === null);
     }
     if (i === 0) assert.ok(current.stocks.every(s => s.next === null));
+    else for (const stock of current.stocks) {
+      assert.equal(stock.next, demo.days[i - 1].stocks.some(
+        next => next.code === stock.code && next.level === stock.level + 1));
+    }
   }
 
   const stats = ladderPromotions(demo.days);

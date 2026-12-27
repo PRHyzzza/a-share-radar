@@ -1,6 +1,6 @@
-import {fuyaoData} from './providers.ts';
+import {fuyaoData, shDate} from './providers.ts';
 import type {GetJson} from './providers.ts';
-import {ladderTiers, standardLadderDate} from '../src/shared/ladder.ts';
+import {ladderTiers, orderedLadder, standardLadderDate} from '../src/shared/ladder.ts';
 import type {LadderDay, LadderPayload, LadderStock, LadderTier} from '../src/shared/ladder.ts';
 
 export type {LadderPayload} from '../src/shared/ladder.ts';
@@ -96,8 +96,9 @@ export function parseLadder(data: unknown): LadderPayload {
 
   const seenDates = new Set<string>();
   const days = item.map(row => parseDay(row, windowDates, seenDates));
-  days.sort((a, b) => b.date.localeCompare(a.date));
-  return {timestamp, days};
+  if (days.length !== windowDates.size) throw fail('交易日数据不完整。');
+  if (days.some(day => day.date > shDate(timestamp))) throw fail('交易日晚于数据就绪日期。');
+  return orderedLadder(timestamp, days);
 }
 
 /**

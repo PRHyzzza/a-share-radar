@@ -75,7 +75,7 @@ function Metrics({stats}: {stats: FeedbackStats}) {
   );
 }
 
-function StockRow({row}: {row: FeedbackStock}) {
+function StockRow({row, sealed}: {row: FeedbackStock; sealed: boolean}) {
   return (
     <tr>
       <td className="yf-stock">
@@ -83,11 +83,11 @@ function StockRow({row}: {row: FeedbackStock}) {
         <small>{row.code}</small>
       </td>
       <td className={toneOf(row.change)}>{signedPct(row.change)}</td>
-      <td className={toneOf(row.auction)}>{signedPct(row.auction)}</td>
+      {sealed && <td className={toneOf(row.auction)}>{signedPct(row.auction)}</td>}
       <td className={row.down === true ? 'down' : undefined}>
         {row.down === null ? '—' : row.down ? '是' : '否'}
       </td>
-      <td>{streakText(row.streak)}</td>
+      {sealed && <td>{streakText(row.streak)}</td>}
     </tr>
   );
 }
@@ -106,13 +106,13 @@ function GroupTable({payload, group}: {payload: FeedbackPayload; group: Feedback
           <tr>
             <th scope="col">股票</th>
             <th scope="col">今日涨跌幅</th>
-            <th scope="col">今日竞价</th>
+            {group === 'sealed' && <th scope="col">今日竞价</th>}
             <th scope="col">今日跌停</th>
-            <th scope="col">昨日连板</th>
+            {group === 'sealed' && <th scope="col">昨日连板</th>}
           </tr>
         </thead>
         <tbody>
-          {rows.map(row => <StockRow key={row.code} row={row} />)}
+          {rows.map(row => <StockRow key={row.code} row={row} sealed={group === 'sealed'} />)}
         </tbody>
       </table>
     </div>

@@ -182,14 +182,14 @@ test('readFeedback rejects date mismatch, malformed groups and malformed rows', 
 
   assert.equal(readFeedback(valid({broken: [row(), row()]}), date), null, 'duplicate code in group');
 
-  // Valid nulls, zero streak and a degraded empty previous date are accepted.
+  assert.equal(readFeedback(valid({previous: ''}), date), null);
+  // Valid nulls and a zero streak remain usable with a verified session.
   const ok = readFeedback(valid({
-    previous: '',
     sealed: [row({change: null, auction: null, down: null, streak: null})],
     failed: [row({code: '000002.SZ', streak: 0})]
   }), date);
   assert.ok(ok);
-  assert.equal(ok.previous, '');
+  assert.equal(ok.previous, '2026-12-07');
   assert.equal(ok.failed?.[0].streak, 0);
 });
 

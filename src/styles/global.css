@@ -1,4 +1,8 @@
 *{box-sizing:border-box}
+@media(max-width:1120px){header .topbar nav{gap:15px;margin-left:20px}header .topbar nav :is(a,button){font-size:14px;gap:5px}}
+@media(max-width:960px){header .topbar nav :is(a,button) .icon{display:none}}
+@media(max-width:780px){header .topbar nav{gap:0;margin-left:0}}
+@media(max-width:420px){header .topbar nav :is(a,button){font-size:clamp(11px,3.45vw,14px)}}
 :root{--ink:#172237;--muted:#728098;--blue:#285eea;--line:#e6eaf1;--panel:#fff;--lite:#f5f7fb;--up:#dd483d;--down:#109269;color-scheme:light}
 body{margin:0;color:var(--ink);font:14px/1.5 "Segoe UI","Microsoft YaHei UI","PingFang SC",sans-serif;background:var(--lite);font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased}
 button,input,select{font:inherit;color:inherit}

@@ -9,6 +9,9 @@ import {industryDetail} from './industry.ts';
 import {loadLimitPool} from './limit-pools.ts';
 import {loadLadder} from './ladder.ts';
 import {loadFeedback} from './feedback.ts';
+import {radar, conceptCatalog} from './radar.ts';
+import {loadMetrics} from './radar-metrics.ts';
+import {loadStyles} from './styles.ts';
 import type {LimitPoolPayload} from '../src/shared/limit-pools.ts';
 import type {LadderPayload} from '../src/shared/ladder.ts';
 import {validDate} from '../src/shared/rotation.ts';
@@ -30,7 +33,13 @@ const types: Record<string, string> = {
 const {port, fuyaoKey, marketProxy} = readConfig();
 function defaultSources(caches: Cache): Loaders {
   const tape = sharedTape(fuyaoKey);
+  const pool = (date: string, kind: string) => refresh('sentiment/pools', new URLSearchParams({date, kind}),
+    caches, sources) as Promise<LimitPoolPayload>;
   const sources: Loaders = new Map<string, Loader>([
+    ['radar', () => radar(fuyaoKey, pool)],
+    ['styles', () => loadStyles(fuyaoKey)],
+    ['radar/concepts', () => conceptCatalog(fuyaoKey)],
+    ['radar/metrics', p => loadMetrics(fuyaoKey, p.get('codes')!.split(','), p.get('date')!)],
     ['fuyao', () => daily(fuyaoKey, false)], ['tencent', () => tencent()],
     ['industry', () => daily(fuyaoKey, true)],
     ['industry/detail', p => industryDetail(fuyaoKey, p.get('code')!, tape)],
@@ -39,8 +48,7 @@ function defaultSources(caches: Cache): Loaders {
     ['sentiment/ladder', () => loadLadder(fuyaoKey)],
     ['sentiment/feedback', p => loadFeedback(fuyaoKey, p.get('date')!, {
       tape,
-      pool: (date, kind) => refresh('sentiment/pools', new URLSearchParams({date, kind}),
-        caches, sources) as Promise<LimitPoolPayload>,
+      pool,
       ladder: () => refresh('sentiment/ladder', new URLSearchParams(), caches, sources) as Promise<LadderPayload>
     })],
     ['sentiment/pools', p => loadLimitPool(fuyaoKey, p.get('date')!, p.get('kind')! as 'up' | 'break' | 'down')]
@@ -60,7 +68,7 @@ function refresh(source: string, params: URLSearchParams, caches: Cache, loaders
   if (entry && entry.until > Date.now()) return entry.result;
   for (const [k, v] of caches) if (v.until <= now) caches.delete(k);
   const current = {until: Infinity, result: Promise.resolve() as Promise<unknown>};
-  const ttl = ['sentiment', 'sentiment/pools', 'sentiment/feedback', 'sentiment/ladder', 'industry/detail']
+  const ttl = ['radar', 'sentiment', 'sentiment/pools', 'sentiment/feedback', 'sentiment/ladder', 'industry/detail']
     .includes(source) ? 60000 : 300000;
   current.result = Promise.resolve().then(() => loaders.get(source)!(params)).then(data => {
     const partial = source === 'sentiment/history' && (data as {warnings?: string[]})?.warnings?.length;
@@ -108,7 +116,13 @@ export function createServer(loaders?: Loaders, options: ServerOptions = {}) {
       try {
         const source = name.slice(4);
         const params = new URLSearchParams((req.url ?? '').split('?')[1]);
-        if (source === 'industry/detail') {
+        if (source === 'radar/metrics') {
+          const codes = (params.get('codes') ?? '').split(',');
+          if (params.size !== 2 || !validDate(params.get('date') ?? '') || codes.length > 9 ||
+              new Set(codes).size !== codes.length || codes.some(code => !/^ti\d{6}$/.test(code)))
+            return send(400, JSON.stringify({error: '板块代码或交易日无效。'}), 'application/json');
+          params.set('codes', codes.sort().join(','));
+        } else if (source === 'industry/detail') {
           if (params.size !== 1 || !/^ti\d{6}$/.test(params.get('code') ?? ''))
             return send(400, JSON.stringify({error: '行业代码无效。'}), 'application/json');
         } else if (source === 'sentiment/feedback') {

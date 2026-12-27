@@ -200,6 +200,8 @@ export function SentimentPage() {
         onHelp={() => setModal('help')} onSource={() => setModal('source')}>
         <a href="./index.html"><Icon name="grid"/>行业轮动</a>
         <a href="./index.html#rows"><Icon name="list"/>行业明细</a>
+        <a href="./style.html"><Icon name="style"/>市场风格</a>
+        <a href="./radar.html"><Icon name="radar"/>主线雷达</a>
         <a className="active" href="./sentiment.html" aria-current="page"><Icon name="activity"/>市场情绪</a>
       </TopBar>
       <main className="wrap">

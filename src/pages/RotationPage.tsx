@@ -124,6 +124,38 @@ export function RotationPage() {
   // A new snapshot or view invalidates any highlighted industry.
   useEffect(() => { setFocusCode(null); }, [snap, table]);
 
+  const radarTarget = useRef<string | null>(null);
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    const code = params.get('industry'), date = params.get('date');
+    if (!code || !/^ti\d{6}$/.test(code) || !date || !Rotation.validDate(date)) return;
+    if (source !== 'industry' || !data.dates.includes(date)) {
+      if (radarTarget.current) return;
+      radarTarget.current = code;
+      const stored = readCache('industry');
+      if (stored?.data.dates.includes(date)) setMarket(stored.data, 'industry', true);
+      else if (document.referrer.startsWith(location.origin + '/radar.html')) void sync('industry');
+      else notify('请同步同花顺行业指数以查看该板块。');
+    }
+  }, []);
+
+  useEffect(() => {
+    if (source !== 'industry') return;
+    const params = new URLSearchParams(location.search);
+    const code = params.get('industry'), day = params.get('date');
+    if (!code || !/^ti\d{6}$/.test(code) || !day || !Rotation.validDate(day)) return;
+    if (!data.dates.includes(day) && data === initial.data) return;
+    history.replaceState(null, '', location.pathname);
+    const index = data.dates.indexOf(day);
+    if (index < Rotation.historySize || !Rotation.snapshot(data, Rotation.baseCode, index, 5).rows.some(r => r.code === code)) {
+      notify('该行业在目标交易日没有完整的轮动数据。');
+      return;
+    }
+    setT(index);
+    setBase(Rotation.baseCode);
+    setModal({kind: 'detail', code});
+  }, [source, data]);
+
   function switchView(asTable: boolean, changes?: boolean) {
     setTable(asTable);
     if (changes != null) {
@@ -249,6 +281,8 @@ export function RotationPage() {
         onSource={showSources}>
         <button id="navChart" className={!table ? 'active' : ''} onClick={() => switchView(false)}><Icon name="grid"/>行业轮动</button>
         <button id="navRows" className={table ? 'active' : ''} onClick={() => switchView(true)}><Icon name="list"/>行业明细</button>
+        <a href="./style.html"><Icon name="style"/>市场风格</a>
+        <a href="./radar.html"><Icon name="radar"/>主线雷达</a>
         <a href="./sentiment.html"><Icon name="activity"/>市场情绪</a>
       </TopBar>
       <main className="wrap">

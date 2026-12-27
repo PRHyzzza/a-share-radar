@@ -34,6 +34,8 @@ export default defineConfig(({mode}) => {
       rollupOptions: {
         input: {
           main: path.resolve(import.meta.dirname, 'index.html'),
+          radar: path.resolve(import.meta.dirname, 'radar.html'),
+          style: path.resolve(import.meta.dirname, 'style.html'),
           sentiment: path.resolve(import.meta.dirname, 'sentiment.html'),
         },
       },

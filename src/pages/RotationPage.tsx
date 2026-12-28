@@ -1,3 +1,4 @@
+import {apiHeaders, browserKey} from '../lib/access.ts';
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import type {ChangeEvent} from 'react';
 import * as Rotation from '../shared/rotation.ts';
@@ -47,10 +48,10 @@ interface SavedState {
 
 function readCache(pool?: SourceKey): StoredCache | null {
   try {
-    const active = pool ?? (localStorage.getItem(cacheKey) as SourceKey | null) ?? 'fuyao';
+    const active = pool ?? (localStorage.getItem(browserKey(cacheKey)) as SourceKey | null) ?? 'fuyao';
     if (!active || !cachedSources.includes(active)) return null;
-    const raw = localStorage.getItem(poolKey(active));
-    const legacy = !raw && active !== 'industry' ? localStorage.getItem('jianwei.local.daily.1') : null;
+    const raw = localStorage.getItem(browserKey(poolKey(active)));
+    const legacy = !raw && active !== 'industry' ? localStorage.getItem(browserKey('jianwei.local.daily.1')) : null;
     const stored = JSON.parse(raw ?? legacy ?? 'null') as StoredCache | null;
     if (stored && cachedSources.includes(stored.key)) {
       const {dates, prices, sectorNames} = stored.data;
@@ -78,7 +79,7 @@ function loadInitial(): {data: MarketData; source: SourceKey} {
 
 function readState(): SavedState {
   try {
-    const raw = sessionStorage.getItem(stateKey);
+    const raw = sessionStorage.getItem(browserKey(stateKey));
     if (!raw) return {};
     const value: unknown = JSON.parse(raw);
     return value && typeof value === 'object' && !Array.isArray(value) ? value as SavedState : {};
@@ -102,7 +103,7 @@ function loadMarket(pool?: Pool): {data: MarketData; source: SourceKey} {
   }
   if (pool === 'etf') {
     let activeKey: string | null = null;
-    try { activeKey = localStorage.getItem(cacheKey); } catch { /* optional */ }
+    try { activeKey = localStorage.getItem(browserKey(cacheKey)); } catch { /* optional */ }
     if (activeKey === 'demo') return {data: createDemoMarket(), source: 'demo'};
     const stored = readCache('fuyao');
     return stored ? {data: stored.data, source: stored.key} : {data: createDemoMarket(), source: 'demo'};
@@ -256,7 +257,7 @@ export function RotationPage() {
     const date = data.dates[t];
     const view: SavedView = table ? 'rows' : 'chart';
     const saved: SavedState = {pool, date, base, span, q: filter, list: board, view, scope};
-    try { sessionStorage.setItem(stateKey, JSON.stringify(saved)); } catch { /* optional */ }
+    try { sessionStorage.setItem(browserKey(stateKey), JSON.stringify(saved)); } catch { /* optional */ }
     const params = new URLSearchParams({pool, base, span: String(span), list: board, view});
     if (date) params.set('date', date);
     if (filter !== null) params.set('q', String(filter));
@@ -279,7 +280,7 @@ export function RotationPage() {
 
   function setMarket(next: MarketData, key: SourceKey, fromCache = false) {
     setCached(fromCache);
-    try { localStorage.setItem(cacheKey, key); } catch { /* optional */ }
+    try { localStorage.setItem(browserKey(cacheKey), key); } catch { /* optional */ }
     setData(next);
     setSource(key);
     setT(next.dates.length - 1);
@@ -298,7 +299,7 @@ export function RotationPage() {
   function applyMarket(next: MarketData, key: SourceKey) {
     setMarket(next, key);
     let saved = true;
-    try { localStorage.setItem(poolKey(key), JSON.stringify({data: next, key})); } catch { saved = false; }
+    try { localStorage.setItem(browserKey(poolKey(key)), JSON.stringify({data: next, key})); } catch { saved = false; }
     notify('已载入 ' + next.dates.length + ' 个交易日' + (saved ? '' : '，当前浏览器无法保存缓存'));
   }
 
@@ -308,7 +309,7 @@ export function RotationPage() {
     setBusy(true);
     try {
       const response = await fetch('/api/' + key, {
-        method: 'POST', headers: {'X-Market-Action': 'sync'}, signal: AbortSignal.timeout(key === 'industry' ? 75000 : 45000)
+        method: 'POST', headers: apiHeaders(), signal: AbortSignal.timeout(key === 'industry' ? 75000 : 45000)
       });
       const payload = await response.json();
       if (!response.ok) { report(payload.error || '日线同步失败，当前行情未变。'); return; }

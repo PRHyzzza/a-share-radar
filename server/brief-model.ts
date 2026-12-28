@@ -1,9 +1,9 @@
 import {areas} from '../src/shared/brief.ts';
+import {deepseekBase} from '../src/shared/access.ts';
 import type {Area, CloseSnapshot, Evidence, Finding} from '../src/shared/brief.ts';
 
 export const promptVersion: string = 'close-brief-v3';
 
-const DEEPSEEK_URL = 'https://api.deepseek.com/chat/completions';
 const ALLOWED_MODELS = new Set(['deepseek-flash', 'deepseek-v4-pro']);
 const TIMEOUT_MS = 60_000;
 const MAX_RAW_LENGTH = 64 * 1024;
@@ -119,10 +119,18 @@ export async function deepseek(
 ): Promise<Finding[]> {
   if (!key.trim()) throw Error('缺少 AI 服务密钥。');
   if (!ALLOWED_MODELS.has(model)) throw Error('不支持的 AI 模型。');
+  return chatCompletion(deepseekBase, key, model, snapshot, request);
+}
+
+// base is a server-selected, exact allowlist entry. Local CLI routing is
+// intentionally absent from this transport.
+export async function chatCompletion(base: string, key: string, model: string, snapshot: CloseSnapshot,
+  request: typeof fetch = fetch): Promise<Finding[]> {
+  if (!key.trim()) throw Error('缺少 AI 服务密钥。');
   const {system, user} = messagesFor(snapshot);
   let response: Response;
   try {
-    response = await request(DEEPSEEK_URL, {
+    response = await request(base + '/chat/completions', {
       method: 'POST',
       redirect: 'error',
       signal: AbortSignal.timeout(TIMEOUT_MS),
@@ -133,7 +141,7 @@ export async function deepseek(
           {role: 'system', content: system},
           {role: 'user', content: user}
         ],
-        thinking: {type: 'disabled'},
+        ...(base === deepseekBase ? {thinking: {type: 'disabled'}} : {}),
         response_format: {type: 'json_object'},
         max_tokens: 2300
       })

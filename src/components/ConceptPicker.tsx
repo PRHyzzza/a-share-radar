@@ -1,3 +1,4 @@
+import {browserKey} from '../lib/access.ts';
 import {useState} from 'react';
 import type {SectorRef} from '../shared/radar.ts';
 import {usePanel} from './sentiment/usePanel.ts';
@@ -11,7 +12,7 @@ function parseCatalog(body: unknown): SectorRef[] | null {
 const storeKey = 'jianwei.radar.concepts.1';
 function readSaved(): SectorRef[] {
   try {
-    return (parseCatalog(JSON.parse(localStorage.getItem(storeKey) ?? '[]')) ?? []).slice(0, 9);
+    return (parseCatalog(JSON.parse(localStorage.getItem(browserKey(storeKey)) ?? '[]')) ?? []).slice(0, 9);
   } catch { return []; }
 }
 
@@ -37,7 +38,7 @@ export function ConceptPicker({examples, onSelect, onLoad}: PickerProps) {
     setSaved(next);
     if (!next.length) setRotation(false);
     if (!examples) {
-      try { localStorage.setItem(storeKey, JSON.stringify(next)); setVolatile(false); }
+      try { localStorage.setItem(browserKey(storeKey), JSON.stringify(next)); setVolatile(false); }
       catch { setVolatile(true); }
     }
   }

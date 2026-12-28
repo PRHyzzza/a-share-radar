@@ -1,9 +1,6 @@
-import {StrictMode} from 'react';
-import {createRoot} from 'react-dom/client';
+import {mount} from './mount.tsx';
 import './styles/global.css';
 import './styles/radar.css';
 import {RadarPage} from './pages/RadarPage.tsx';
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode><RadarPage /></StrictMode>
-);
+void mount(<RadarPage />);

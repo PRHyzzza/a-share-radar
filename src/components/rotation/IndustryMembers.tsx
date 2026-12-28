@@ -1,3 +1,4 @@
+import {apiHeaders, access} from '../../lib/access.ts';
 import {useEffect, useState} from 'react';
 import type {IndustryDetail} from '../../shared/industry.ts';
 import type {LimitPoolPayload} from '../../shared/limit-pools.ts';
@@ -6,7 +7,7 @@ import {day, time} from '../../lib/sentiment.ts';
 
 async function query<T>(path: string, signal: AbortSignal): Promise<T> {
   const response = await fetch('/api/' + path, {
-    method: 'POST', headers: {'X-Market-Action': 'sync'}, signal: AbortSignal.any([signal, AbortSignal.timeout(45000)])
+    method: 'POST', headers: apiHeaders(), signal: AbortSignal.any([signal, AbortSignal.timeout(45000)])
   });
   const result = await response.json();
   if (!response.ok) throw Error(result.error || '行业详情加载失败。');
@@ -14,6 +15,7 @@ async function query<T>(path: string, signal: AbortSignal): Promise<T> {
 }
 
 export function IndustryMembers({code, closeDate, historical = false}: {code: string; closeDate: string; historical?: boolean}) {
+  const storage = access.mode === 'public' ? '个人' : '本机';
   const [detail, setDetail] = useState<IndustryDetail>();
   const [limits, setLimits] = useState<Set<string>>();
   const [issue, setIssue] = useState('');
@@ -29,7 +31,8 @@ export function IndustryMembers({code, closeDate, historical = false}: {code: st
       const current = await query<IndustryDetail>(historical
         ? 'industry/archive?date=' + closeDate + '&code=' + encodeURIComponent(code)
         : 'industry/detail?code=' + encodeURIComponent(code), ctrl.signal);
-      if (historical && (!current?.verified || current.date !== closeDate)) throw Error('本机没有这一天的行业成分记录。');
+      if (historical && (!current?.verified || current.date !== closeDate))
+        throw Error((access.mode === 'public' ? '个人存档中' : '本机') + '没有这一天的行业成分记录。');
       if (ctrl.signal.aborted) return;
       setDetail(current);
       if (historical || !current.verified) return;
@@ -44,12 +47,12 @@ export function IndustryMembers({code, closeDate, historical = false}: {code: st
   }, [code, closeDate, historical, retry]);
 
   if (historical && !retry) return <p className="note">历史回看不展示当前成分股，以免混入今天的成分关系。
-    <button className="inline" onClick={() => setRetry(1)}>查看本机当日存档</button></p>;
+    <button className="inline" onClick={() => setRetry(1)}>查看{storage}当日存档</button></p>;
 
   const count = detail?.members.filter(m => limits?.has(m.code)).length;
   return (
     <section className="members">
-      <h3>{historical ? '历史成分表现 · 本机存档' : '当前成分表现'}</h3>
+      <h3>{historical ? '历史成分表现 · ' + storage + '存档' : '当前成分表现'}</h3>
       {issue && <p role="status">{issue} <button className="inline" onClick={() => setRetry(n => n + 1)}>重试</button></p>}
       {!detail && !issue && <p role="status">正在加载成分与行情快照…</p>}
       {detail && <>

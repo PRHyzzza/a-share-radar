@@ -1,3 +1,4 @@
+import {apiHeaders} from '../../lib/access.ts';
 import {useEffect, useId, useRef, useState} from 'react';
 import type {ReactNode} from 'react';
 import {Icon} from '../Icon.tsx';
@@ -235,7 +236,7 @@ export function LimitPools({date, demo, revision}: Props) {
     void (async () => {
       try {
         const response = await fetch('/api/sentiment/pools?date=' + encodeURIComponent(sourceDate) + '&kind=' + kind, {
-          method: 'POST', headers: {'X-Market-Action': 'sync'}, signal: controller.signal
+          method: 'POST', headers: apiHeaders(), signal: controller.signal
         });
         const body: unknown = await response.json().catch(() => null);
         if (requests.current[kind]?.controller !== controller) return;

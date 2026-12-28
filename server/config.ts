@@ -3,11 +3,36 @@ import {join, resolve} from 'node:path';
 import {parseEnv} from 'node:util';
 import http from 'node:http';
 import https from 'node:https';
+import {deepseekBase, openaiBase} from '../src/shared/access.ts';
 
 export interface ServerConfig {
   port: number;
   fuyaoKey: string;
   marketProxy: string;
+  deployment?: PublicDeployment;
+}
+
+export interface PublicDeployment {
+  origin?: string;
+  bases: string[];
+}
+
+// Only the operator can extend the destination list. Never use a URL supplied
+// by a visitor to make an upstream request.
+function deploymentFor(mode: string, origin: string, extra: string): PublicDeployment | undefined {
+  if (mode === 'local' && !origin && !extra) return;
+  if (mode !== 'public') throw Error('公网配置需指定 DEPLOY_MODE=public。');
+  const valid = (raw: string, base: boolean) => {
+    const u = URL.parse(raw);
+    if (!u || u.protocol !== 'https:' || u.username || u.password || u.search || u.hash ||
+        raw !== u.origin + (base && u.pathname !== '/' ? u.pathname : '') ||
+        (base && !/^\/[A-Za-z0-9._~/-]*$/.test(u.pathname)))
+      throw Error('请检查 PUBLIC_ORIGIN 或 AI_API_BASES，须使用 HTTPS，不能包含凭据、查询参数或片段。');
+    return raw;
+  };
+  const urls = extra.split(',').map(s => s.trim().replace(/\/+$/, '')).filter(Boolean);
+  return {origin: origin ? valid(origin.replace(/\/+$/, ''), false) : undefined,
+    bases: [...new Set([deepseekBase, openaiBase, ...urls.map(b => valid(b, true))])]};
 }
 
 const projectRoot = resolve(import.meta.dirname, '..');
@@ -24,7 +49,15 @@ function settings(dir: string) {
 }
 
 export function readModelKey(dir = projectRoot, env = process.env): string {
+  if (readConfig(dir, env).deployment) return '';
   return env.DEEPSEEK_API_KEY?.trim() || settings(dir).DEEPSEEK_API_KEY?.trim() || '';
+}
+
+export function readCliModel(dir = projectRoot, env = process.env): string {
+  if (readConfig(dir, env).deployment) return '';
+  const value = env.JIANWEI_CLI_MODEL?.trim() || settings(dir).JIANWEI_CLI_MODEL?.trim() || 'trae-cn/deepseek-v4.1-flash[1m]';
+  if (!/^[a-zA-Z0-9][\w.-]*\/[\w.\[\]/:-]{1,120}$/.test(value)) throw Error('请检查 JIANWEI_CLI_MODEL 路由。');
+  return value;
 }
 
 export function readConfig(dir: string = projectRoot, env: NodeJS.ProcessEnv = process.env): ServerConfig {
@@ -32,9 +65,11 @@ export function readConfig(dir: string = projectRoot, env: NodeJS.ProcessEnv = p
   const port = Number(env.PORT || file.PORT || 4317);
   if (!Number.isInteger(port) || port < 1 || port > 65535)
     throw Error('PORT 需要是 1 到 65535 之间的整数。');
-  const fuyaoKey = env.FUYAO_API_KEY?.trim() || file.FUYAO_API_KEY?.trim() || '';
+  const option = (name: string) => env[name]?.trim() || file[name]?.trim() || '';
+  const deployment = deploymentFor(option('DEPLOY_MODE') || 'local', option('PUBLIC_ORIGIN'), option('AI_API_BASES'));
+  const fuyaoKey = deployment ? '' : option('FUYAO_API_KEY');
   const marketProxy = env.MARKET_PROXY?.trim() || file.MARKET_PROXY?.trim() || '';
-  return {port, fuyaoKey, marketProxy};
+  return deployment ? {port, fuyaoKey, marketProxy, deployment} : {port, fuyaoKey, marketProxy};
 }
 
 // Configure only the local server process. Never pass .env or its key to the proxy.

@@ -2477,20 +2477,20 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
     console.error("\u672A\u627E\u5230\u524D\u7AEF\u6784\u5EFA\u4EA7\u7269 dist/index.html\uFF0C\u8BF7\u5148\u8FD0\u884C pnpm build \u6216\u76F4\u63A5\u4F7F\u7528 pnpm start\u3002");
     process.exit(1);
   }
-  let server;
+  let server2;
   try {
     configureProxy(marketProxy);
   } catch (error) {
     proxyError = error;
     console.error(proxyError.message);
   }
-  server = createServer();
-  server.on("error", (err) => {
+  server2 = createServer();
+  server2.on("error", (err) => {
     console.error(err.code === "EADDRINUSE" ? "\u7AEF\u53E3\u5DF2\u88AB\u5360\u7528\uFF0C\u8BF7\u8BBE\u7F6E\u5176\u4ED6 PORT\u3002" : err.message);
     process.exitCode = 1;
   });
-  server.listen(port, "127.0.0.1", () => {
-    const address = server.address();
+  server2.listen(port, "127.0.0.1", () => {
+    const address = server2.address();
     const url = "http://127.0.0.1:" + (typeof address === "object" && address ? address.port : port) + "/";
     console.log("\u89C1\u5FAE \xB7 A \u80A1\u884C\u4E1A\u8F6E\u52A8  " + url + "   (Ctrl+C \u505C\u6B62)");
     if (process.argv.includes("--open") && process.platform === "win32")
@@ -2503,8 +2503,14 @@ var config = {
   regions: ["hkg1"],
   maxDuration: 60
 };
-var vercel_entry_default = createServer(void 0, { storeDir: "/tmp/.jianwei" });
+var server = createServer(void 0, { storeDir: "/tmp/.jianwei" });
+function handler(req, res) {
+  const url = new URL(req.url ?? "/", "http://localhost");
+  url.searchParams.delete("path");
+  req.url = url.pathname + (url.searchParams.size ? "?" + url.searchParams.toString() : "");
+  server.emit("request", req, res);
+}
 export {
   config,
-  vercel_entry_default as default
+  handler as default
 };

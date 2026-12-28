@@ -121,7 +121,10 @@ export function createServer(loaders?: Loaders, options: ServerOptions = {}) {
       res.end(body);
     };
     const host = req.headers.host;
-    if (!['localhost', '127.0.0.1'].some(ip => host === ip + ':' + req.socket.localPort)) return send(403, 'Forbidden');
+    // Hosted mode (e.g. Vercel) serves behind a public hostname over HTTPS;
+    // local mode keeps the loopback-only guard.
+    const hosted = Boolean(process.env.VERCEL || process.env.JIANWEI_HOSTED);
+    if (!hosted && !['localhost', '127.0.0.1'].some(ip => host === ip + ':' + req.socket.localPort)) return send(403, 'Forbidden');
     const name = req.url === '/' ? 'index.html' : (req.url ?? '').slice(1).split('?')[0];
     if (req.method === 'GET' && !name.startsWith('api/')) {
       // Only ever serve built frontend files from dist/, never project sources or .env.
@@ -139,7 +142,7 @@ export function createServer(loaders?: Loaders, options: ServerOptions = {}) {
       return send(404, 'Not found');
     }
     if (req.method === 'POST' && name.startsWith('api/') && !name.startsWith('api/close/') && sources.has(name.slice(4))) {
-      if (req.headers.origin !== 'http://' + host || req.headers['x-market-action'] !== 'sync')
+      if (!['http://' + host, 'https://' + host].includes(req.headers.origin ?? '') || req.headers['x-market-action'] !== 'sync')
         return send(403, 'Forbidden');
       try {
         const source = name.slice(4);

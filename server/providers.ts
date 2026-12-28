@@ -160,7 +160,7 @@ function normalize(rows: BarRow[], end: number):
 
 export async function fuyaoData(key: string, path: string, params: Record<string, string>, kind: string,
   signal: AbortSignal, get: GetJson = request, options: {cache?: boolean} = {}): Promise<any> {
-  if (!key) throw Error('未配置 FUYAO_API_KEY，请在项目目录的 .env 文件中填写后重启服务。');
+  if (!key) throw Error('未配置 FUYAO_API_KEY，请在 .env 文件或部署平台的环境变量中填写后重启服务。');
   const cacheKey = path === CALENDAR_PATH && (options.cache ?? get === request)
     ? calendarKey(key, params) : undefined;
   if (cacheKey !== undefined) {
@@ -205,7 +205,7 @@ export async function fuyaoData(key: string, path: string, params: Record<string
 
 export async function fuyao(key: string, get: GetJson = request, now: number = Date.now(),
   options: {baseOnly?: boolean; sectorNames?: Record<string, string>; calendar?: string[]} = {}): Promise<MarketData> {
-  if (!key) throw Error('未配置 FUYAO_API_KEY，请在项目目录的 .env 文件中填写后重启服务。');
+  if (!key) throw Error('未配置 FUYAO_API_KEY，请在 .env 文件或部署平台的环境变量中填写后重启服务。');
   const series: RawSeries = {}, turnoverSeries: RawTurnovers = {}, {start, end} = windowAt(now);
   const {sectorNames, calendar} = options;
   const signal = AbortSignal.timeout(sectorNames ? 55000 : 25000);

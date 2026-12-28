@@ -1,0 +1,1 @@
+{"$schema":"https://openapi.vercel.sh/vercel.json","buildCommand":"./node_modules/.bin/tsc --noEmit && ./node_modules/.bin/vite build","framework":null,"installCommand":"npx --yes pnpm@10 install --frozen-lockfile --config.manage-package-manager-versions=false","outputDirectory":"dist"}

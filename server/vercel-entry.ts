@@ -5,20 +5,36 @@
 // as /api/radar/metrics and /api/brief/index. The build only refreshes the
 // top-level copy (copying during build breaks the deployment), so after
 // syncing master, re-bundle and commit every nested copy by hand.
-// Redeploy trigger: apply the fixed DEPLOY_MODE / PUBLIC_ORIGIN values.
 // The archive store goes to /tmp because the deployment filesystem is
 // read-only; records there are best-effort and may not survive cold starts.
 import type {IncomingMessage, ServerResponse} from 'node:http';
-import {createServer} from './index.ts';
+import type {createServer} from './index.ts';
 
 export const config = {
   regions: ['hkg1'],
   maxDuration: 60
 };
 
-const server = createServer(undefined, {storeDir: '/tmp/.jianwei'});
+// Load lazily so a configuration error (e.g. a malformed DEPLOY_MODE /
+// PUBLIC_ORIGIN environment variable) surfaces as a readable JSON error
+// instead of crashing the whole function at import time. The config error
+// messages name the setting to fix and never contain secret values.
+let serverPromise: Promise<ReturnType<typeof createServer>> | undefined;
 
-export default function handler(req: IncomingMessage, res: ServerResponse) {
+export default async function handler(req: IncomingMessage, res: ServerResponse) {
+  let server: ReturnType<typeof createServer>;
+  try {
+    serverPromise ??= import('./index.ts')
+      .then(m => m.createServer(undefined, {storeDir: '/tmp/.jianwei'}));
+    server = await serverPromise;
+  } catch (error) {
+    serverPromise = undefined;
+    res.statusCode = 500;
+    res.setHeader('content-type', 'application/json; charset=utf-8');
+    res.end(JSON.stringify({error: '服务配置错误：' +
+      (error instanceof Error ? error.message : String(error))}));
+    return;
+  }
   // Vercel's catch-all route injects the matched segments as ?path=...;
   // the local server validates query params strictly, so strip it.
   const url = new URL(req.url ?? '/', 'http://localhost');

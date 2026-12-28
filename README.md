@@ -36,7 +36,8 @@ pnpm start
 - 设 `DEPLOY_MODE=public` 和 `PUBLIC_ORIGIN=https://radar.example.com`，替换为实际域名。后者留空仅供本机预览。运行 `pnpm build` 后用 `node server/index.ts` 启动单进程服务。
 - 仅通过 HTTPS 反向代理到 `127.0.0.1:4317`，保留原始 Host 和 Origin，配置限流，关闭请求体和 Cookie 日志。请勿对外开放本地模式或 Vite。
 - 访客在「密钥设置」分别填写同花顺和 AI 密钥，可选择 DeepSeek、OpenAI 或管理员在 `AI_API_BASES` 中添加的兼容地址（HTTPS，逗号分隔，服务自动追加 `/chat/completions`）。公网禁用站主密钥和本机 Claude Code。
-- 密钥经本站转发，仅在服务端内存保留，最长 8 小时，重启后需重填。无需账号，个人存档保存在 `.jianwei/public/`，绑定浏览器 Cookie（保存设置后 180 天）。移除密钥仍能查看存档，退出设备或清除 Cookie 后失去访问权，服务器文件仍保留。
+- 密钥经本站转发，默认仅在服务端内存保留，最长 8 小时，重启后需重填。无需账号，个人存档保存在 `.jianwei/public/`，绑定浏览器 Cookie（保存设置后 180 天）。移除密钥仍能查看存档，退出设备或清除 Cookie 后失去访问权，服务器文件仍保留。
+- 多实例部署（如 Vercel 云函数、集群多进程）时内存会话会跨实例丢失、保存密钥报 409。此时加设 `SESSION_SECRET`（至少 32 个字符的随机串），访客密钥改以 AES-256-GCM 加密后存放在浏览器 Cookie 中，任意实例可解密，重启不丢。单台单进程部署无需设置，保持内存会话即可，服务端可即时吊销。更换 `SESSION_SECRET` 会使访客已保存的密钥失效，需重新填写；该值泄露后，持有访客 Cookie 者可解密其密钥，请妥善保管。
 
 ## 页面速查
 

@@ -4,7 +4,7 @@ import {randomUUID} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
 import {shDate} from './providers.ts';
 import {temperatureScore} from '../src/shared/sentiment-stats.ts';
-import type {SentimentPayload, HistoryPayload} from '../src/shared/types.ts';
+import type {BoardStats, SentimentPayload, HistoryPayload} from '../src/shared/types.ts';
 import type {IndustryDetail} from '../src/shared/industry.ts';
 import type {FeedbackPayload} from '../src/shared/feedback.ts';
 import type {RadarPayload} from '../src/shared/radar.ts';
@@ -50,6 +50,13 @@ export type Store = ReturnType<typeof localFiles>;
 
 export function archive(files: Store) {
   return {
+    async board(date: string, row: BoardStats, now?: number) {
+      now ??= await readyTime([row.timestamp]);
+      if (row.date !== date || !Number.isSafeInteger(row.timestamp) || row.timestamp < closeTime(date) || row.timestamp > now)
+        throw Error('历史涨停统计日期或收盘时点不符。');
+      if (date < shDate(now)) await files.save('board-' + date, row).catch(() => {});
+      return row;
+    },
     async radar(data: RadarPayload, now?: number) {
       const cutoff = now ?? await readyTime(data.ready ?? []);
       if (data.date === shDate(cutoff) && data.dailyDate === data.date && data.ready?.length === 3 &&

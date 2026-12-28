@@ -43,8 +43,12 @@ function defaultSources(caches: Cache, saved: ReturnType<typeof archive>): Loade
     caches, sources) as Promise<LimitPoolPayload>;
   const sources: Loaders = new Map<string, Loader>([
     ['radar', () => radar(fuyaoKey, pool).then(data => saved.radar(data))],
-    ['close/board', async p => boards(await fuyaoData(fuyaoKey, 'a-share/special-data/limit-up-statistics',
-      {date: p.get('date')!}, '历史涨停统计', AbortSignal.timeout(15000)))],
+    ['close/board', async p => {
+      const date = p.get('date')!;
+      const row = boards(await fuyaoData(fuyaoKey, 'a-share/special-data/limit-up-statistics',
+        {date}, '历史涨停统计', AbortSignal.timeout(15000)));
+      return saved.board(date, row);
+    }],
     ['styles', () => loadStyles(fuyaoKey)],
     ['radar/concepts', () => conceptCatalog(fuyaoKey)],
     ['radar/rotation', async p => {

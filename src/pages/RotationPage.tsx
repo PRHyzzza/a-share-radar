@@ -25,7 +25,7 @@ const stateKey = 'jianwei.rotation.state.1';
 const spans: Span[] = [5, 10, 20];
 const cachedSources: SourceKey[] = ['csv', 'fuyao', 'tencent', 'industry'];
 
-type ModalState = null | {kind: 'help'} | {kind: 'detail'; code: string} | {kind: 'source'};
+type ModalState = null | {kind: 'help'} | {kind: 'detail'; code: string; archiveOnly?: boolean} | {kind: 'source'};
 type Pool = 'etf' | 'industry';
 type SavedView = 'chart' | 'rows';
 
@@ -85,10 +85,13 @@ function readState(): SavedState {
   } catch { return {}; }
 }
 
-function radarLinkAtLoad(): {code: string; date: string} | null {
+function radarLinkAtLoad() {
   const params = new URLSearchParams(location.search);
   const code = params.get('industry'), date = params.get('date');
-  return code && /^ti\d{6}$/.test(code) && date && Rotation.validDate(date) ? {code, date} : null;
+  if (!code || !/^ti\d{6}$/.test(code) || !date || !Rotation.validDate(date)) return null;
+  const ref = document.referrer && new URL(document.referrer);
+  const from = ref && ref.origin === location.origin ? ref.pathname : '';
+  return {code, date, from};
 }
 
 // Restore an observation pool only from its matching valid local cache or demo.
@@ -214,17 +217,17 @@ export function RotationPage() {
   // A new snapshot or view invalidates any highlighted industry.
   useEffect(() => { setFocusCode(null); }, [snap, table]);
 
-  // Only a hop from the local radar can initiate a missing industry sync.
+  // Only an explicit link from the local radar or close review may initiate a sync.
   useEffect(() => {
     const target = boot.radar;
     if (!target) return;
-    const {code, date} = target;
+    const {date} = target;
     if (source !== 'industry' || !data.dates.includes(date)) {
       if (radarAttempted.current) return;
       radarAttempted.current = true;
       const stored = readCache('industry');
       if (stored?.data.dates.includes(date)) setMarket(stored.data, 'industry', true);
-      else if (document.referrer.startsWith(location.origin + '/radar.html')) void sync('industry');
+      else if (target.from === '/radar.html' || target.from === '/brief.html') void sync('industry');
       else notify('请同步同花顺行业指数以查看该板块。');
     }
   }, []);
@@ -244,7 +247,7 @@ export function RotationPage() {
     }
     setT(index);
     setBase(Rotation.baseCode);
-    setModal({kind: 'detail', code});
+    setModal({kind: 'detail', code, archiveOnly: target.from === '/brief.html'});
   }, [source, data]);
 
   useEffect(() => {
@@ -516,7 +519,7 @@ export function RotationPage() {
         {modal?.kind === 'detail' && detail && (
           <>
             <DetailContent row={detail} snap={snap} data={data} base={base} source={source} t={t} span={span}/>
-            {data.sectorNames && (t === data.dates.length - 1
+            {data.sectorNames && (!modal.archiveOnly && t === data.dates.length - 1
               ? <IndustryMembers key={detail.code} code={detail.code} closeDate={snap.date}/>
               : <IndustryMembers key={detail.code + snap.date} code={detail.code} closeDate={snap.date} historical/>)}
           </>

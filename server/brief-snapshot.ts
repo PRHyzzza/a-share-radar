@@ -2,13 +2,15 @@ import {createHash} from 'node:crypto';
 import type {CloseSnapshot, Evidence, Watch} from '../src/shared/brief.ts';
 import {stylePairs, styleNames, type StyleData} from '../src/shared/style-data.ts';
 import {gain, runLength, spread, side} from '../src/shared/style-math.ts';
-import type {BoardStats, MarketData, SentimentPayload} from '../src/shared/types.ts';
+import type {BoardStats, MarketData, SentimentPayload, Snapshot} from '../src/shared/types.ts';
 import {aggregateFeedback, type FeedbackPayload} from '../src/shared/feedback.ts';
 import type {RadarPayload} from '../src/shared/radar.ts';
 import {temperatureScore} from '../src/shared/sentiment-stats.ts';
 import {cycleRiskNames, displayChange} from '../src/shared/brief-cycle.ts';
 import {baseCode, snapshot, validDate} from '../src/shared/rotation.ts';
-import {closeTime, readyTime} from './close-store.ts';
+import {closedRadar, closeTime, readyTime} from './close-store.ts';
+import {reviewThemes, themeEvidence} from './brief-themes.ts';
+import {broadConcept} from '../src/shared/theme-clusters.ts';
 import {closedBoard, closedMarket, loadCycle} from './brief-history.ts';
 import {shDate, windowAt} from './providers.ts';
 
@@ -16,7 +18,7 @@ export type ReadSource = <T>(source: string, params?: Record<string, string>) =>
 const fixed = (n: number | null, unit: string) => n == null ? '缺数据' : n.toFixed(2) + unit;
 const rate = (n: number | null) => fixed(n === null ? null : 100 * n, '%');
 const time = (n: number) => new Date(n + 28800000).toISOString().slice(0, 19).replace('T', ' ');
-const rules = 'close-v2';
+const rules = 'close-v3';
 
 export async function buildSnapshot(read: ReadSource, clock = Date.now): Promise<CloseSnapshot> {
   // Only the trading calendar in loadStyles defines the target day. Never roll back to a more complete day.
@@ -32,10 +34,10 @@ export async function buildSnapshot(read: ReadSource, clock = Date.now): Promise
   }
   let stopped = false;
   async function optional<T>(name: string, params?: Record<string, string>) {
-    if (stopped) return null;
+    if (stopped && !name.startsWith('saved/')) return null;
     try { return await read<T>(name, params); }
     catch (e) {
-      if ([2001, 4001].includes((e as {fuyaoCode?: number}).fuyaoCode ?? 0)) {
+      if (!stopped && [2001, 4001].includes((e as {fuyaoCode?: number}).fuyaoCode ?? 0)) {
         stopped = true;
         warnings.push('行情授权或额度受限，已停止后续同步。');
       }
@@ -97,12 +99,13 @@ export async function buildSnapshot(read: ReadSource, clock = Date.now): Promise
     if (!evidence.some(e => e.id === 'M3')) warnings.push('昨日涨停反馈缺失或交易日不匹配。');
   } else warnings.push(today ? '收盘广度或交易日未核实，暂停温度和昨日反馈。' : '本机无可用收盘广度存档，暂停温度和昨日反馈。');
 
-  const radar = today ? await optional<RadarPayload>('radar') : await optional<RadarPayload>('saved/radar', {date});
-  if (radar?.date === date && radar.dailyDate === date && radar.ready?.length === 3 && radar.ready.every(closed)) {
+  const rawRadar = today ? await optional<RadarPayload>('radar') : await optional<RadarPayload>('saved/radar', {date});
+  const radar = closedRadar(rawRadar, date, clock()) ? rawRadar : null;
+  if (radar) {
     if (board && (board.sealed !== radar.up.length || board.opened !== radar.broken.length))
       warnings.push('统计与个股池家数不同，主线按个股池计算。');
     if (radar.unmatched.cn_concept || radar.unmatched.industry) warnings.push('部分股票缺少板块归属。');
-    const groups = radar.rows.filter(r => r.up.length && !/融资融券|沪股通|深股通|沪深股通|标普道琼斯|MSCI|富时罗素/.test(r.name))
+    const groups = radar.rows.filter(r => r.up.length && (r.kind === 'industry' || !broadConcept(r.name)))
       .sort((a, b) => b.up.length - a.up.length || a.code.localeCompare(b.code));
     const stocks = new Map(radar.up.map(s => [s.thscode, s]));
     for (const kind of ['industry', 'cn_concept'] as const) {
@@ -111,19 +114,21 @@ export async function buildSnapshot(read: ReadSource, clock = Date.now): Promise
           .sort((a,b) => b.continue_day_cnt - a.continue_day_cnt || a.thscode.localeCompare(b.thscode))
           .slice(0, 2).map(s => s.name + ' ' + s.continue_day_cnt + ' 板');
         add((kind === 'industry' ? 'I' : 'C') + (i + 1), 'themes', r.name, '涨停 ' + r.up.length + ' 家',
-          '较前日 ' + (r.delta == null ? '未知' : r.delta + ' 家') + ' · 炸板 ' + r.broken.length + ' 家 · 池内封板率 ' + rate(r.sealRate)
+          '按本次归属较前日 ' + (r.delta == null ? '未知' : r.delta + ' 家') + ' · 炸板 ' + r.broken.length + ' 家 · 池内封板率 ' + rate(r.sealRate)
           + (leaders.length ? ' · 按板数举例 ' + leaders.join('、') : ''),
           (kind === 'industry' ? '行业' : '概念') + '个股池 · ' + time(Math.max(...radar.ready!)));
       });
     }
     if (groups.length) add('R1', 'risk', '板块归属', '热度可能重叠',
-      '按查询时归属统计，两类各取涨停家数前两名，剔除部分宽泛标签。一股可归入多个概念，不能相加。', '主线雷达');
+      '原始行业和概念各取前两名，概念剔除宽泛标签。题材只在组内去重，不可跨组累加。阶段按同一核心概念逐日比较。', '主线雷达');
     else warnings.push('没有可用的主线候选。');
   } else warnings.push(today ? '主线数据缺失或非当日收盘数据。' : '本机无当日主线存档，不套用当前板块归属。');
 
+  let rotation: Snapshot | undefined;
   const data = await optional<MarketData>('industry');
   if (data?.calendarVerified && data.expectedDate === date && data.dates.at(-1) === date && data.dates.length >= 41) {
     const snap = snapshot(data, baseCode, data.dates.length - 1, 5);
+    rotation = snap;
     const leading = snap.rows.filter(r => r.q === 0).sort((a, b) => b.y - a.y);
     const incoming = leading.filter(r => r.prev.q !== 0), lost = snap.rows.filter(r => r.prev.q === 0 && r.q !== 0);
     const names = (rows: typeof leading) => rows.slice(0, 3).map(r => r.name).join('、');
@@ -149,6 +154,8 @@ export async function buildSnapshot(read: ReadSource, clock = Date.now): Promise
     if (valid.length < snap.rows.length) warnings.push('量价背离检查排除缺价或额比不可用的行业 ' + (snap.rows.length - valid.length) + ' 个。');
   }
   if (!evidence.some(e => e.area === 'rotation')) warnings.push('行业日线未就绪或交易日未核实。');
+  const themes = radar ? await reviewThemes(radar, styles.dates, rotation, optional, clock, warnings) : undefined;
+  if (themes) evidence.push(...themeEvidence(themes));
   const cycle = await loadCycle(styles, board, market, read, stopped, warnings, clock);
   const current = cycle.at(-1)!;
   if (board) add('M4', 'market', '周期候选', current.phase ?? '暂无法判断',
@@ -163,7 +170,7 @@ export async function buildSnapshot(read: ReadSource, clock = Date.now): Promise
   const captured = clock();
   if (shDate(windowAt(captured).end) !== session || (today && shDate(captured) !== date))
     throw Error('同步期间收盘窗口已切换，请重新同步。');
-  const body = {date, rules, evidence, warnings, watches, cycle, styleGaps};
+  const body = {date, rules, evidence, warnings, watches, cycle, styleGaps, themes};
   // The API can change its ready timestamp on every read of identical historical observations.
   const identity = {...body, evidence: evidence.map(e => ({...e,
     source: e.source.replace(/ · (?:就绪 )?\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/, '')}))};

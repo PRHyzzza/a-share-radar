@@ -1,4 +1,5 @@
 import type {CycleDay} from './brief-cycle.ts';
+import type {ThemeReview} from './theme-life.ts';
 
 export const areas = {market: '市场状态', style: '风格偏好', themes: '主线候选', rotation: '轮动变化', risk: '风险与反例'};
 export type Area = keyof typeof areas;
@@ -29,6 +30,7 @@ export interface CloseSnapshot {
   // Absent on the original close-v1 snapshots. Never recompute these on read.
   cycle?: CycleDay[];
   styleGaps?: {short: number | null; medium: number | null}[];
+  themes?: ThemeReview;
 }
 export interface Finding {
   area: Area;

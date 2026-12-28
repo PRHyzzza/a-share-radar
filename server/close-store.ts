@@ -11,6 +11,20 @@ import type {RadarPayload} from '../src/shared/radar.ts';
 
 export const closeTime = (date: string) => Date.parse(date + 'T15:00:00+08:00');
 
+const atClose = (ms: number, date: string, now: number) =>
+  Number.isSafeInteger(ms) && ms >= closeTime(date) && ms <= now && shDate(ms) === date;
+
+export function closedRadar(data: RadarPayload | null | undefined, date: string, now: number): data is RadarPayload {
+  return data?.date === date && data.dailyDate === date && data.ready?.length === 3 &&
+    data.ready.every(ms => atClose(ms, date, now));
+}
+
+export function closedMembers(data: IndustryDetail | null | undefined, date: string, code: string, now: number): data is IndustryDetail {
+  return data?.verified === true && data.date === date && (!data.code || data.code === code) &&
+    [data.earliestTimestamp ?? data.timestamp, data.timestamp, data.latestTimestamp ?? data.timestamp]
+      .every(ms => atClose(ms, date, now));
+}
+
 // A provider clock can run a fraction of a second ahead of this machine.
 // Wait for that instant instead of admitting a future timestamp or moving the cut-off.
 export async function readyTime(stamps: (number | undefined)[]) {
@@ -59,8 +73,7 @@ export function archive(files: Store) {
     },
     async radar(data: RadarPayload, now?: number) {
       const cutoff = now ?? await readyTime(data.ready ?? []);
-      if (data.date === shDate(cutoff) && data.dailyDate === data.date && data.ready?.length === 3 &&
-          data.ready.every(ms => ms >= closeTime(data.date) && ms <= cutoff))
+      if (closedRadar(data, shDate(cutoff), cutoff))
         await files.save('radar-' + data.date, data).catch(() => data.warnings.push('主线归档失败。'));
       return data;
     },
@@ -89,9 +102,8 @@ export function archive(files: Store) {
       return {...data, temperatures};
     },
     async members(code: string, data: IndustryDetail, now?: number) {
-      now ??= await readyTime([data.timestamp]);
-      if (data.verified && data.timestamp >= closeTime(data.date) && shDate(data.timestamp) === data.date &&
-          data.timestamp <= now && shDate(now) === data.date)
+      now ??= await readyTime([data.timestamp, data.latestTimestamp]);
+      if (closedMembers(data, shDate(now), code, now))
         await files.save('members-' + data.date + '-' + code, data).catch(() => {});
       return data;
     },

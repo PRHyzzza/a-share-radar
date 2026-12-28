@@ -44,7 +44,8 @@ export async function industryDetail(key: string, code: string, tape: () => Prom
   const amount = members.every(m => m.turnover !== null)
     ? members.reduce((sum, m) => sum + m.turnover!, 0) : 0;
   return {
-    date: market.date, timestamp: market.timestamp, verified: market.calendarVerified !== false, members,
+    code, date: market.date, timestamp: market.timestamp, verified: market.calendarVerified === true, members,
+    earliestTimestamp: market.earliestTimestamp, latestTimestamp: market.latestTimestamp,
     total, up: changes.filter(v => v > 0).length,
     median: total ? (changes[mid] + changes[Math.floor((total - 1) / 2)]) / 2 : null,
     concentration: amount ? members.slice(0, 5).reduce((sum, m) => sum + m.turnover!, 0) / amount : null,

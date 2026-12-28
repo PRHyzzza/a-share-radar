@@ -6,8 +6,11 @@ export interface Member {
 }
 
 export interface IndustryDetail {
+  code?: string;
   date: string;
   timestamp: number;
+  earliestTimestamp?: number;
+  latestTimestamp?: number;
   verified: boolean;
   members: Member[];
   up: number;

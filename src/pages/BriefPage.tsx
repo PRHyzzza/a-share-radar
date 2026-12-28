@@ -3,6 +3,7 @@ import {TopBar} from '../components/TopBar.tsx';
 import {Icon} from '../components/Icon.tsx';
 import {Modal} from '../components/Modal.tsx';
 import {BriefCycle} from '../components/BriefCycle.tsx';
+import {BriefThemes} from '../components/BriefThemes.tsx';
 import {areas, type BriefIndex, type BriefView, type Area} from '../shared/brief.ts';
 
 const sections = Object.keys(areas) as Area[];
@@ -96,6 +97,7 @@ export function BriefPage() {
       {!snap && !working && <section className="card bf-empty">
         <h2>先看收盘数据，再决定是否生成研判</h2>
         <p>同步会在本机保存收盘快照和近 30 个交易日的周期候选。首次最多额外查询 30 日涨停统计，消耗同花顺额度。</p>
+        <p>主线跟踪最多 6 组题材，按需查询概念日线和当日成分。连续两个交易日有同一概念的收盘雷达记录后，才会判断阶段。</p>
         <p>只有点击生成按钮才会调用模型。</p>
         <div>{sections.map((a, i) => <div key={a}><b>0{i + 1}</b>{areas[a]}</div>)}</div>
       </section>}
@@ -119,6 +121,7 @@ export function BriefPage() {
           <summary>数据提示 · {snap.warnings.length} 项</summary>{snap.warnings.map(w => <p key={w}>{w}</p>)}
         </details>}
         <BriefCycle key={snap.id} snap={snap}/>
+        <BriefThemes key={'themes-' + snap.id} snap={snap}/>
         <div className="bf-layout">
           <div className="bf-list">{sections.map((area, i) => {
             const finding = report?.findings.find(f => f.area === area);
@@ -154,6 +157,7 @@ export function BriefPage() {
         : <>
           <p>周期候选由本地规则按沪深300涨跌、封板家数和封板率计算。点击日期查看依据、反例和缺项。市场广度只用当日核实过的收盘存档。</p>
           <p>风格对照显示近 5 日和 20 日涨幅差。双方均下跌时，领先方跌幅较小。高位退潮跟踪最高连板变化，与整体周期单独判断。</p>
+          <p>主线按涨停股重合度归并。近 5 日逐日比较核心概念的涨停梯队、封板率、量价和成分上涨占比，缺档时不跨日推断。点击关联行业会在轮动页按快照日期定位，缺少本机日线时会尝试同步。</p>
           <p>温度按上涨占比和封板率分别加权六成和四成。主线按池内涨停家数筛选。轮动相对沪深300比较，对比日为五个交易日前。次日条件由本地规则保存，结果不代表预测概率。</p>
         </>}
     </Modal>}

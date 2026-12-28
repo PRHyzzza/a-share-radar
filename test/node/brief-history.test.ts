@@ -43,7 +43,7 @@ test('cycle freezes thirty sessions, reuses valid closes and never sends the tim
     turnovers:{a:[...prices.slice(1),75],b:[...prices.slice(1),null]}};
   const read = source(d => {requests.push(d);return board(d);}, d => d === prev ? {market:market(d),board:board(d)} : null, data);
   const s = await buildSnapshot(read, () => now);
-  assert.equal(s.rules, 'close-v2');
+  assert.equal(s.rules, 'close-v3');
   assert.deepEqual(s.cycle!.map(d => d.date), dates.slice(-30));
   assert.deepEqual(requests, dates.slice(-31,-2).reverse());
   assert.equal(s.cycle!.at(-2)?.breadth,.55);

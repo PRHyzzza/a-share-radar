@@ -6,6 +6,7 @@ import {Modal} from '../components/Modal.tsx';
 import {ConceptPicker} from '../components/ConceptPicker.tsx';
 import {RadarTable} from '../components/RadarTable.tsx';
 import {RadarDetail} from '../components/RadarDetail.tsx';
+import {RadarThemes} from '../components/ThemeGroups.tsx';
 import {demoMetrics, demoRadar} from '../lib/radar-demo.ts';
 import type {RadarMetric, RadarPayload, SectorKind, SectorRef} from '../shared/radar.ts';
 import {validDate} from '../shared/rotation.ts';
@@ -71,6 +72,7 @@ function Board({data, live}: {data: RadarPayload; live: boolean}) {
       <div><span>涉及概念</span><b>{data.rows.filter(r => r.kind === 'cn_concept').length}</b></div>
     </section>
     {data.warnings.map(w => <p className="radar-warning" key={w}>{w}</p>)}
+    <RadarThemes data={data}/>
     <div className="radar-toolbar">
       <div className="segments" aria-label="板块类型">
         <button className={kind === 'industry' ? 'active' : ''} aria-pressed={kind === 'industry'}

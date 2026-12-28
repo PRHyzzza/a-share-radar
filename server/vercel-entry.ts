@@ -5,6 +5,7 @@
 // as /api/radar/metrics and /api/brief/index. The build only refreshes the
 // top-level copy (copying during build breaks the deployment), so after
 // syncing master, re-bundle and commit every nested copy by hand.
+// Redeploy trigger: pick up DEPLOY_MODE / PUBLIC_ORIGIN environment changes.
 // The archive store goes to /tmp because the deployment filesystem is
 // read-only; records there are best-effort and may not survive cold starts.
 import type {IncomingMessage, ServerResponse} from 'node:http';

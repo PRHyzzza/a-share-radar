@@ -1,6 +1,6 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "buildCommand": "./node_modules/.bin/tsc --noEmit && ./node_modules/.bin/vite build && npx --yes esbuild server/vercel-entry.ts --bundle --platform=node --format=esm --outfile='api/[...path].js' && for d in radar sentiment brief industry; do mkdir -p \"api/$d\" && cp 'api/[...path].js' \"api/$d/[...path].js\"; done",
+  "buildCommand": "./node_modules/.bin/tsc --noEmit && ./node_modules/.bin/vite build && npx --yes esbuild server/vercel-entry.ts --bundle --platform=node --format=esm --outfile='api/[...path].js' && cp 'api/[...path].js' 'api/radar/[...path].js' && cp 'api/[...path].js' 'api/sentiment/[...path].js' && cp 'api/[...path].js' 'api/brief/[...path].js' && cp 'api/[...path].js' 'api/industry/[...path].js'",
   "framework": null,
   "installCommand": "npx --yes pnpm@10 install --frozen-lockfile --config.manage-package-manager-versions=false",
   "outputDirectory": "dist"

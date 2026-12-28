@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import * as R from '../src/shared/rotation.ts';
 import {cleanTurnover} from '../src/shared/volume.ts';
 import type {MarketData, RawSeries, RawTurnovers} from '../src/shared/types.ts';
@@ -71,7 +72,7 @@ const calendarCaches = new WeakMap<GetJson, Map<string, CalendarEntry>>();
 
 function calendarKey(key: string, params: Record<string, string>): string {
   const entries = Object.keys(params).sort().map(name => [name, params[name]]);
-  return JSON.stringify([key, entries, shDate(windowAt(Date.now()).end)]);
+  return JSON.stringify([createHash('sha256').update(key).digest('hex'), entries, shDate(windowAt(Date.now()).end)]);
 }
 
 function readCalendar(get: GetJson, key: string): any {

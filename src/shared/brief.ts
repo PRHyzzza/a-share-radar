@@ -1,7 +1,15 @@
 import type {CycleDay} from './brief-cycle.ts';
 import type {ThemeReview} from './theme-life.ts';
 
-export const areas = {market: '市场状态', style: '风格偏好', themes: '主线候选', rotation: '轮动变化', risk: '风险与反例'};
+export const areas = {market: '市场状态', style: '风格偏好', themes: '主线候选', rotation: '轮动变化', risk: '风险与反例', events: '个股事件'};
+export const stockCode = /^\d{6}\.(SH|SZ|BJ)$/;
+export interface EventReview {
+  originalId: string;
+  originalCaptured: number;
+  code: string;
+  cutoff: number;
+  coverage: string[];
+}
 export type Area = keyof typeof areas;
 export interface Evidence {
   id: string;
@@ -11,6 +19,7 @@ export interface Evidence {
   detail: string;
   source: string;
   triggered?: boolean;
+  url?: string;
 }
 export interface Watch {
   label: string;
@@ -31,6 +40,7 @@ export interface CloseSnapshot {
   cycle?: CycleDay[];
   styleGaps?: {short: number | null; medium: number | null}[];
   themes?: ThemeReview;
+  events?: EventReview;
 }
 export interface Finding {
   area: Area;
@@ -59,5 +69,5 @@ export interface BriefView {
 }
 export interface BriefIndex {
   models: string[];
-  history: {id: string; date: string; captured: number}[];
+  history: {id: string; date: string; captured: number; stock?: string}[];
 }

@@ -164,7 +164,8 @@ function remember(store: Map<string, BoardStats>, row: BoardStats) {
 }
 
 // Only fetch historical breadth-independent statistics on explicit demand.
-export async function history(key: string, get?: GetJson, now: number = Date.now()): Promise<HistoryPayload> {
+export async function history(key: string, get?: GetJson, now: number = Date.now(),
+  store = historyStore(get)): Promise<HistoryPayload> {
   const call = client(key, get, 40000);
   const {end} = windowAt(now);
   const data = await call('a-share/calendar/trading-days', {
@@ -173,7 +174,6 @@ export async function history(key: string, get?: GetJson, now: number = Date.now
   if (!Array.isArray(data?.item)) throw Error('交易日历格式异常。');
   const dates = parseTradingDates(data).filter(d => d <= shDate(end)).slice(-10);
   if (!dates.length) throw Error('暂无可用交易日。');
-  const store = historyStore(get);
   const days: BoardStats[] = [];
   const missing: string[] = [];
   let skipped: unknown;

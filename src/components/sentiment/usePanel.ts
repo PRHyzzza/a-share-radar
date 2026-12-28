@@ -1,3 +1,4 @@
+import {apiHeaders} from '../../lib/access.ts';
 import {useEffect, useState} from 'react';
 
 type Reply<T> = {status: 'ready'; payload: T} | {status: 'error'; message: string};
@@ -17,7 +18,7 @@ export function usePanel<T>(open: boolean, demo: boolean, url: string, revision:
     async function fetchPanel() {
       try {
         const response = await fetch(url + (date ? '?date=' + encodeURIComponent(date) : ''), {
-          method: 'POST', headers: {'X-Market-Action': 'sync'}, signal: controller.signal
+          method: 'POST', headers: apiHeaders(), signal: controller.signal
         });
         const body = await response.json().catch(() => null);
         if (!response.ok) throw Error(typeof body?.error === 'string' ? body.error : '行情请求失败。');

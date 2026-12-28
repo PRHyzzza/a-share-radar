@@ -1,9 +1,9 @@
 import {areas} from '../src/shared/brief.ts';
+import {deepseekBase} from '../src/shared/access.ts';
 import type {Area, CloseSnapshot, Evidence, Finding} from '../src/shared/brief.ts';
 
-export const promptVersion: string = 'close-brief-v3';
+export const promptVersion: string = 'close-brief-v4';
 
-const DEEPSEEK_URL = 'https://api.deepseek.com/chat/completions';
 const ALLOWED_MODELS = new Set(['deepseek-flash', 'deepseek-v4-pro']);
 const TIMEOUT_MS = 60_000;
 const MAX_RAW_LENGTH = 64 * 1024;
@@ -21,6 +21,7 @@ refs 只允许引用 evidence 中存在的 id，每项至少包含一条与本�
 缺少历史基准时，只描述样本内的比较，不判断绝对高低、冷暖、罕见程度。没有全市场广度时，不把局部涨停结构外推为整个市场的结论。
 周期阶段只可引用本地给出的候选，说明依据与反例，保留缺项和不确定性。没有候选或暂无法判断时不要推断阶段。风格区分上涨领先、跌幅较小与跨周期分歧。风险只解释有证据的触发项，缺数据不等于风险消失。
 题材归并只说明当天涨停股重合。跨日阶段只引用核心概念本地判定与对应证据，关注反例。缺少连续记录时不要据热度增减推断阶段。不要跨组加总或把关联行业涨幅当作题材收益。
+个股事件仅用于提出待核实假设，不能证明涨跌原因。仅在 events 组解读事件并只引用本组证据，不把事件带入其他组。分开单日榜和多日榜，不相加。盘后、缺少发布时间的内容不能用于解释盘中走势。异动解读是第三方假设，公告或新闻标题不代表结论已证实。
 不得给出投资建议，不得预测涨跌或概率。`;
 
 export function messagesFor(snapshot: CloseSnapshot): {system: string; user: string} {
@@ -29,7 +30,9 @@ export function messagesFor(snapshot: CloseSnapshot): {system: string; user: str
     user: JSON.stringify({
       date: snapshot.date,
       evidence: snapshot.evidence.map(({id, area, label, value, detail, source}) => ({id, area, label, value, detail, source})),
-      warnings: [...snapshot.warnings]
+      warnings: snapshot.events
+        ? [...snapshot.warnings, '个股事件只取首屏，未匹配不表示没有事件。' + snapshot.events.coverage.join('，')]
+        : [...snapshot.warnings]
     })
   };
 }
@@ -81,6 +84,7 @@ export function parseFindings(raw: string, snapshot: CloseSnapshot): Finding[] {
       if (typeof rawRef !== 'string' || rawRef.length === 0) throw Error('findings 项的 refs 只允许非空字符串。');
       const evidence = byId.get(rawRef);
       if (!evidence) throw Error('findings 项引用了未知证据。');
+      if ((areaKey === 'events') !== (evidence.area === 'events')) throw Error('事件假设须单独引用事件证据。');
       if (seen.has(rawRef)) throw Error('findings 项的 refs 不能重复。');
       seen.add(rawRef);
       refs.push(rawRef);
@@ -119,10 +123,18 @@ export async function deepseek(
 ): Promise<Finding[]> {
   if (!key.trim()) throw Error('缺少 AI 服务密钥。');
   if (!ALLOWED_MODELS.has(model)) throw Error('不支持的 AI 模型。');
+  return chatCompletion(deepseekBase, key, model, snapshot, request);
+}
+
+// base is a server-selected, exact allowlist entry. Local CLI routing is
+// intentionally absent from this transport.
+export async function chatCompletion(base: string, key: string, model: string, snapshot: CloseSnapshot,
+  request: typeof fetch = fetch): Promise<Finding[]> {
+  if (!key.trim()) throw Error('缺少 AI 服务密钥。');
   const {system, user} = messagesFor(snapshot);
   let response: Response;
   try {
-    response = await request(DEEPSEEK_URL, {
+    response = await request(base + '/chat/completions', {
       method: 'POST',
       redirect: 'error',
       signal: AbortSignal.timeout(TIMEOUT_MS),
@@ -133,7 +145,7 @@ export async function deepseek(
           {role: 'system', content: system},
           {role: 'user', content: user}
         ],
-        thinking: {type: 'disabled'},
+        ...(base === deepseekBase ? {thinking: {type: 'disabled'}} : {}),
         response_format: {type: 'json_object'},
         max_tokens: 2300
       })

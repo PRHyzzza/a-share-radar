@@ -59,6 +59,39 @@ it('first visit waits for an explicit sync and never silently invokes a model',a
   expect(fetcher.mock.calls.map(([url])=>url)).toEqual(['/api/brief/index','/api/brief/snapshot','/api/brief/index']);
 });
 
+it('手动补查个股并切换版本，事件假设与原文可回查，不自动调用模型', async () => {
+  const other = 'b'.repeat(32);
+  const enriched:BriefView = {snapshot:{...data.snapshot, id:other, captured:captured+2000,
+    events:{code:'000001.SZ',originalId:id,originalCaptured:captured,cutoff:captured+2000,coverage:['新闻 · 1 条']},
+    evidence:[...data.snapshot.evidence,{id:'E1',area:'events',label:'新闻',value:'测试标题',detail:'',
+      source:'测试来源',url:'https://example.org/news'}]}, reports:[]};
+  const urls:string[] = [];
+  vi.stubGlobal('fetch',vi.fn(async (path:string) => {
+    urls.push(path);
+    if (path.endsWith('/index')) return Response.json({models:[report.model],history:[{id,date,captured},{id:other,date,captured,stock:'000001.SZ'}]});
+    if (path.endsWith('/view?id='+id)) return Response.json(data);
+    if (path.endsWith('/events?id='+id+'&code=000001.SZ')) return Response.json(enriched);
+    if (path.includes('/generate?id='+other)) return Response.json({...enriched,
+      reports:[{...report,snapshotId:other,findings:[{area:'events',text:'关联待确认',refs:['E1']}]}]});
+    throw Error('unexpected');
+  }));
+  render(<BriefPage/>);
+  const button = await screen.findByRole('button',{name:'查询并另存'});
+  expect((button as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.change(screen.getByLabelText('个股代码'),{target:{value:'000001.sz'}});
+  fireEvent.click(button);
+  await screen.findByText('测试标题');
+  expect(urls).toHaveLength(4);
+  expect(screen.getByRole('link',{name:/查看原文/}).getAttribute('href')).toBe('https://example.org/news');
+  expect(screen.getByText('新闻 · 1 条')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button',{name:'生成 AI 研判'}));
+  expect(await screen.findByText(/AI 假设/)).toBeTruthy();
+  expect(screen.getByRole('link',{name:'查看证据 E1'}).getAttribute('href')).toBe('#e-E1');
+  fireEvent.click(screen.getByRole('button',{name:'返回原快照'}));
+  await waitFor(()=>expect(screen.queryByText('测试标题')).toBeNull());
+  expect(urls.filter(url=>url.includes('/generate'))).toHaveLength(1);
+});
+
 it('historical industry details use only an explicitly requested archive and no live pools',async () => {
   const fetcher=vi.fn(async () => Response.json(null));
   vi.stubGlobal('fetch',fetcher);

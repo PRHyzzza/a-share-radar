@@ -1,3 +1,4 @@
+import {apiHeaders} from '../lib/access.ts';
 import {useEffect, useMemo, useState} from 'react';
 import * as Rotation from '../shared/rotation.ts';
 import * as Volume from '../shared/volume.ts';
@@ -138,7 +139,7 @@ export function ConceptRotation({codes, examples = false, onClose}: Props) {
     async function load() {
       try {
         const response = await fetch(endpoint + codesKey, {
-          method: 'POST', headers: {'X-Market-Action': 'sync'}, signal: controller.signal
+          method: 'POST', headers: apiHeaders(), signal: controller.signal
         });
         const body = await response.json().catch(() => null);
         if (!response.ok) throw Error(typeof body?.error === 'string' && body.error ? body.error : '行情请求失败。');

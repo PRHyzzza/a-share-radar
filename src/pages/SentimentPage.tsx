@@ -1,3 +1,4 @@
+import {apiHeaders} from '../lib/access.ts';
 import {useEffect, useRef, useState} from 'react';
 import type {BoardStats, HistoryPayload, SentimentPayload} from '../shared/types.ts';
 import {TopBar} from '../components/TopBar.tsx';
@@ -26,7 +27,7 @@ interface HistoryState {
 
 async function request<T>(path: string, ms: number): Promise<T> {
   const response = await fetch('/api/sentiment' + path, {
-    method: 'POST', headers: {'X-Market-Action': 'sync'}, signal: AbortSignal.timeout(ms)
+    method: 'POST', headers: apiHeaders(), signal: AbortSignal.timeout(ms)
   });
   const payload = await response.json();
   if (!response.ok) throw Error(payload.error || '行情请求失败。');

@@ -174,6 +174,11 @@ test('brief routes require same origin; concept pool normalizes order and reject
   assert.equal((await post('brief/generate','https://example.org')).status,403);
   assert.equal((await post('brief/view?id=../secret')).status,400);
   assert.equal((await post('close/board')).status,404);
+  assert.equal((await post('close/events')).status,404);
+  const events = 'brief/events?id=' + 'a'.repeat(32);
+  for (const suffix of ['', '&code=600001', '&code=600001.SH&date=2026-12-25', '&code=600001.SH&code=600001.SH'])
+    assert.equal((await post(events+suffix)).status,400);
+  assert.equal((await post(events+'&code=600001.SH','https://example.org')).status,403);
   assert.deepEqual(await (await post('brief/index')).json(),{history:[],models:['mock']});
   for (const codes of ['ti123456,ti123456','sh000300','ti123456&date=2026-12-25',Array.from({length:10},(_,i)=>'ti10000'+i).join(',')])
     assert.equal((await post('radar/rotation?codes='+codes)).status,400);

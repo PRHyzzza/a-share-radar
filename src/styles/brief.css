@@ -16,6 +16,20 @@
 .bf-tools{margin-bottom:16px}
 .bf-tools .bf-actions{margin-bottom:10px}
 .bf-tools p{font-size:13px}
+.bf-events{margin-bottom:16px;overflow-wrap:anywhere}
+.bf-events .bf-actions{margin-bottom:9px}
+.bf-events .bf-actions h2{margin-right:6px}
+.bf-events input{width:154px;max-width:100%;height:38px;border:1px solid #d8dfed;border-radius:8px;padding:0 10px}
+.bf-events :is(.inline,a,.be-query){color:var(--blue)}
+.bf-events .be-query{padding:8px 14px;background:#ebf2ff;border-radius:8px;font-weight:600}
+.bf-events p{font-size:13px}
+.be-meta{padding:14px 16px;margin:16px 0 10px;background:#f6f8fc;border-radius:10px}
+.be-meta p{margin:4px 0 10px}
+.be-meta div{display:flex;gap:6px 14px;flex-wrap:wrap;color:#394f75;font-size:13px}
+.bf-events .bf-item>div{min-width:0}
+.bf-events .bf-item footer{display:flex;flex-wrap:wrap;align-items:baseline;gap:3px 12px;padding:0;margin:5px 0 0;font-size:13px}
+.bf-events .bf-item small{font-size:12px}
+@media(max-width:560px){.bf-events .bf-actions h2{width:100%}.bf-events input{width:134px}.bf-events .bf-item footer{align-items:start}}
 .bf-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(275px,30%);align-items:start;gap:18px}
 .bf-list{display:grid;gap:16px}
 .bf-group h2{display:flex;align-items:center;gap:10px;margin-bottom:10px}

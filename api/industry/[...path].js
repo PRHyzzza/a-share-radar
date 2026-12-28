@@ -5,6 +5,9 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
+// server/providers.ts
+import { createHash } from "node:crypto";
+
 // src/shared/volume.ts
 var SIGNAL_BREAKOUT = "\u653E\u91CF\u7A81\u7834";
 var SIGNAL_PULLBACK = "\u7F29\u91CF\u56DE\u8C03";
@@ -342,7 +345,7 @@ function waitRetry(signal) {
 var calendarCaches = /* @__PURE__ */ new WeakMap();
 function calendarKey(key, params) {
   const entries = Object.keys(params).sort().map((name) => [name, params[name]]);
-  return JSON.stringify([key, entries, shDate(windowAt(Date.now()).end)]);
+  return JSON.stringify([createHash("sha256").update(key).digest("hex"), entries, shDate(windowAt(Date.now()).end)]);
 }
 function readCalendar(get, key) {
   const store = calendarCaches.get(get);
@@ -876,7 +879,7 @@ function remember(store, row) {
   store.set(row.date, row);
   if (store.size > 30) store.delete([...store.keys()].sort()[0]);
 }
-async function history(key, get, now = Date.now()) {
+async function history(key, get, now = Date.now(), store = historyStore(get)) {
   const call = client(key, get, 4e4);
   const { end } = windowAt(now);
   const data = await call("a-share/calendar/trading-days", {
@@ -886,7 +889,6 @@ async function history(key, get, now = Date.now()) {
   if (!Array.isArray(data?.item)) throw Error("\u4EA4\u6613\u65E5\u5386\u683C\u5F0F\u5F02\u5E38\u3002");
   const dates = parseTradingDates(data).filter((d) => d <= shDate(end)).slice(-10);
   if (!dates.length) throw Error("\u6682\u65E0\u53EF\u7528\u4EA4\u6613\u65E5\u3002");
-  const store = historyStore(get);
   const days = [];
   const missing = [];
   let skipped;
@@ -1287,14 +1289,14 @@ function parseGroup(data, requested) {
   const result = /* @__PURE__ */ new Map();
   for (const raw of data.item) {
     if (!isRecord2(raw)) throw fail3("\u54CD\u5E94\u683C\u5F0F\u5F02\u5E38\u3002");
-    const stockCode = raw.thscode;
-    if (typeof stockCode !== "string" || !stockCode)
+    const stockCode2 = raw.thscode;
+    if (typeof stockCode2 !== "string" || !stockCode2)
       throw fail3("\u54CD\u5E94\u683C\u5F0F\u5F02\u5E38\uFF1A\u4E2A\u80A1\u4EE3\u7801\u7F3A\u5931\u6216\u65E0\u6548\u3002");
-    if (!requested.has(stockCode)) throw fail3("\u54CD\u5E94\u683C\u5F0F\u5F02\u5E38\uFF1A\u8FD4\u56DE\u4E86\u672A\u8BF7\u6C42\u7684\u80A1\u7968 " + stockCode + "\u3002");
-    if (result.has(stockCode)) throw fail3("\u54CD\u5E94\u683C\u5F0F\u5F02\u5E38\uFF1A\u4E2A\u80A1 " + stockCode + " \u5206\u7EC4\u91CD\u590D\u3002");
+    if (!requested.has(stockCode2)) throw fail3("\u54CD\u5E94\u683C\u5F0F\u5F02\u5E38\uFF1A\u8FD4\u56DE\u4E86\u672A\u8BF7\u6C42\u7684\u80A1\u7968 " + stockCode2 + "\u3002");
+    if (result.has(stockCode2)) throw fail3("\u54CD\u5E94\u683C\u5F0F\u5F02\u5E38\uFF1A\u4E2A\u80A1 " + stockCode2 + " \u5206\u7EC4\u91CD\u590D\u3002");
     const indexList = raw.index_list;
     if (!Array.isArray(indexList))
-      throw fail3("\u54CD\u5E94\u683C\u5F0F\u5F02\u5E38\uFF1A\u4E2A\u80A1 " + stockCode + " \u7F3A\u5C11 index_list \u6570\u7EC4\u3002");
+      throw fail3("\u54CD\u5E94\u683C\u5F0F\u5F02\u5E38\uFF1A\u4E2A\u80A1 " + stockCode2 + " \u7F3A\u5C11 index_list \u6570\u7EC4\u3002");
     const sectors2 = [];
     const seen = /* @__PURE__ */ new Map();
     for (const entry of indexList) {
@@ -1312,13 +1314,13 @@ function parseGroup(data, requested) {
       const existing = seen.get(key);
       if (existing) {
         if (existing.name !== ref.name)
-          throw fail3("\u54CD\u5E94\u683C\u5F0F\u5F02\u5E38\uFF1A\u4E2A\u80A1 " + stockCode + " \u7684\u677F\u5757\u5F52\u5C5E\u51B2\u7A81\u3002");
+          throw fail3("\u54CD\u5E94\u683C\u5F0F\u5F02\u5E38\uFF1A\u4E2A\u80A1 " + stockCode2 + " \u7684\u677F\u5757\u5F52\u5C5E\u51B2\u7A81\u3002");
         continue;
       }
       seen.set(key, ref);
       sectors2.push(ref);
     }
-    result.set(stockCode, sectors2);
+    result.set(stockCode2, sectors2);
   }
   for (const code of requested) {
     if (!result.has(code)) throw fail3("\u54CD\u5E94\u683C\u5F0F\u5F02\u5E38\uFF1A\u7F3A\u5C11\u4E2A\u80A1 " + code + " \u7684\u677F\u5757\u5206\u7EC4\u3002");
@@ -1620,6 +1622,222 @@ async function loadStyles(key, get, now = Date.now()) {
   return { dates, prices };
 }
 
+// src/shared/brief.ts
+var areas = { market: "\u5E02\u573A\u72B6\u6001", style: "\u98CE\u683C\u504F\u597D", themes: "\u4E3B\u7EBF\u5019\u9009", rotation: "\u8F6E\u52A8\u53D8\u5316", risk: "\u98CE\u9669\u4E0E\u53CD\u4F8B", events: "\u4E2A\u80A1\u4E8B\u4EF6" };
+var stockCode = /^\d{6}\.(SH|SZ|BJ)$/;
+
+// server/brief-events.ts
+import { createHash as createHash2 } from "node:crypto";
+
+// server/event-rows.ts
+var MALFORMED_MESSAGE = "\u54CD\u5E94\u6570\u636E\u7ED3\u6784\u5F02\u5E38";
+var CONTROL_CHARS = /[\u0000-\u001F\u007F-\u009F]/g;
+var URL_DANGEROUS_CHARS = /[\u0000-\u001F\u007F-\u009F\u2028\u2029]/;
+var MAX_TITLE = 140;
+var MAX_SOURCE = 48;
+var MAX_DETAIL = 220;
+var DEFAULT_SOURCE = {
+  dragon: "\u540C\u82B1\u987A\u6276\u6447\u9F99\u864E\u699C",
+  monitor: "\u540C\u82B1\u987A\u6276\u6447\u76D1\u63A7",
+  anomaly: "\u540C\u82B1\u987A\u6276\u6447\u5F02\u52A8",
+  notice: "\u540C\u82B1\u987A\u6276\u6447\u516C\u544A",
+  news: "\u540C\u82B1\u987A\u6276\u6447\u65B0\u95FB"
+};
+function isRecord3(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function asRecord(value) {
+  if (!isRecord3(value)) throw new Error(MALFORMED_MESSAGE);
+  return value;
+}
+function asList(data, key) {
+  const value = data[key];
+  if (!Array.isArray(value)) throw new Error(MALFORMED_MESSAGE);
+  return value;
+}
+function isValidEpochMs(value) {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 && value < 864e13 - 288e5;
+}
+function isPublishedOnDay(value, date, cutoff, observed) {
+  return isValidEpochMs(value) && shDate(value) === date && value <= Math.min(cutoff, observed);
+}
+function missingTimeAllowed(observed, cutoff, date) {
+  return shDate(observed) === date && observed <= cutoff;
+}
+function badAuxiliaryTime(value, cutoff, observed) {
+  return value != null && (!isValidEpochMs(value) || value > Math.min(cutoff, observed));
+}
+function cleanText(value, maxLength) {
+  if (typeof value !== "string") return "";
+  const compact3 = value.replace(CONTROL_CHARS, " ").replace(/https?:\/\/\S+/gi, "").replace(/\s+/g, " ").trim();
+  return compact3.length <= maxLength ? compact3 : [...compact3].slice(0, maxLength - 1).join("").trimEnd() + "\u2026";
+}
+function safeUrl(value) {
+  if (typeof value !== "string" || value.length > 2048 || URL_DANGEROUS_CHARS.test(value)) return null;
+  const raw = value.trim();
+  if (/[\s\\]/.test(raw) || !/^https?:\/\/[^/?#\\]/i.test(raw)) return null;
+  const parsed = URL.parse(raw);
+  return parsed && !parsed.username && !parsed.password ? parsed.href : null;
+}
+function wanText(value) {
+  if (typeof value !== "number" || !Number.isFinite(value)) return "\u2014";
+  if (value !== 0 && Math.abs(value) < 100) return value + " \u5143";
+  return Number((value / 1e4).toFixed(2)) + " \u4E07\u5143";
+}
+function buildDragon(data, code, date, cutoff, observed) {
+  const root = asRecord(data);
+  if (root.trade_date !== date || root.board_type !== "all") {
+    throw new Error(MALFORMED_MESSAGE);
+  }
+  const list = asList(root, "stock_items");
+  if (!missingTimeAllowed(observed, cutoff, date)) return [];
+  const rows = [];
+  for (const item of list) {
+    if (!isRecord3(item) || item.thscode !== code) continue;
+    const rangeDays = item.range_days;
+    if (rangeDays !== 1 && rangeDays !== 3) continue;
+    const title = rangeDays === 1 ? "\u5355\u65E5\u699C" : "3 \u65E5\u699C";
+    const detail = "\u51C0\u4E70\u5165 " + wanText(item.net_value) + " \xB7 \u673A\u6784\u51C0\u4E70\u5165 " + wanText(item.org_net_value);
+    rows.push({
+      kind: "dragon",
+      title,
+      source: DEFAULT_SOURCE.dragon,
+      published: null,
+      url: null,
+      detail,
+      hypothesis: false
+    });
+  }
+  return rows;
+}
+function buildMonitor(data, code, date, cutoff, observed) {
+  const root = asRecord(data);
+  const list = asList(root, "item");
+  if (!missingTimeAllowed(observed, cutoff, date)) return [];
+  const rows = [];
+  for (const item of list) {
+    if (!isRecord3(item) || item.thscode !== code) continue;
+    const monitorType = item.monitor_type;
+    if (typeof monitorType !== "number" || !Number.isInteger(monitorType)) continue;
+    const startValue = item.start_date_ms;
+    if (!isValidEpochMs(startValue)) continue;
+    const startDate = shDate(startValue);
+    if (startDate > date) continue;
+    const rawEnd = item.end_date_ms;
+    let hasEnd = false;
+    if (rawEnd !== null && rawEnd !== void 0) {
+      if (!isValidEpochMs(rawEnd)) continue;
+      const endDate = shDate(rawEnd);
+      if (endDate < date) continue;
+      if (rawEnd < startValue) continue;
+      hasEnd = endDate === date;
+    }
+    const title = monitorType === 1 || monitorType === 2 ? "\u4E25\u91CD\u5F02\u52A8" : "\u91CD\u70B9\u76D1\u63A7";
+    const rangeText = hasEnd ? `${startDate} \u81F3 ${date}` : `${startDate} \u8D77`;
+    const detail = cleanText(`\u76D1\u63A7\u533A\u95F4 ${rangeText}`, MAX_DETAIL);
+    rows.push({
+      kind: "monitor",
+      title,
+      source: DEFAULT_SOURCE.monitor,
+      published: null,
+      url: null,
+      detail,
+      hypothesis: false
+    });
+  }
+  return rows;
+}
+function buildNotice(data, date, cutoff, observed) {
+  const root = asRecord(data);
+  const list = asList(root, "items");
+  if (!missingTimeAllowed(observed, cutoff, date)) return [];
+  const rows = [];
+  for (const item of list) {
+    if (!isRecord3(item)) continue;
+    if (item.date !== date) continue;
+    const title = cleanText(item.title, MAX_TITLE);
+    if (title === "") continue;
+    rows.push({
+      kind: "notice",
+      title,
+      source: DEFAULT_SOURCE.notice,
+      published: null,
+      url: safeUrl(item.pc_url),
+      detail: "",
+      hypothesis: false
+    });
+  }
+  return rows;
+}
+function buildAnomaly(data, date, cutoff, observed) {
+  const root = asRecord(data);
+  const list = asList(root, "items");
+  const rows = [];
+  for (const item of list) {
+    if (!isRecord3(item)) continue;
+    const published = item.first_publish_time;
+    if (!isPublishedOnDay(published, date, cutoff, observed)) continue;
+    if (badAuxiliaryTime(item.create_time, cutoff, observed) || badAuxiliaryTime(item.last_anomaly_time, cutoff, observed) || badAuxiliaryTime(item.tag_code_update_time, cutoff, observed)) {
+      continue;
+    }
+    const title = cleanText(item.tag_name, MAX_TITLE) || "\u5F02\u52A8\u89E3\u8BFB";
+    const detail = cleanText(item.analysis_content, MAX_DETAIL);
+    rows.push({
+      kind: "anomaly",
+      title,
+      source: DEFAULT_SOURCE.anomaly,
+      published,
+      url: safeUrl(item.link_url),
+      detail,
+      hypothesis: true
+    });
+  }
+  return rows;
+}
+function buildNews(data, date, cutoff, observed) {
+  const root = asRecord(data);
+  const list = asList(root, "items");
+  const rows = [];
+  for (const item of list) {
+    if (!isRecord3(item)) continue;
+    const published = item.publish_time_ms;
+    if (!isPublishedOnDay(published, date, cutoff, observed)) continue;
+    const title = cleanText(item.title, MAX_TITLE);
+    if (title === "") continue;
+    const source = cleanText(item.source, MAX_SOURCE) || DEFAULT_SOURCE.news;
+    rows.push({
+      kind: "news",
+      title,
+      source,
+      published,
+      url: safeUrl(item.jump_url),
+      detail: "",
+      hypothesis: false
+    });
+  }
+  return rows;
+}
+function finalize(rows) {
+  const unique = new Map(rows.map((row) => [JSON.stringify(row), row]));
+  return [...unique.values()].sort((a, b) => (b.published ?? -1) - (a.published ?? -1));
+}
+function eventRows(kind, data, code, date, cutoff, observed) {
+  switch (kind) {
+    case "dragon":
+      return finalize(buildDragon(data, code, date, cutoff, observed));
+    case "monitor":
+      return finalize(buildMonitor(data, code, date, cutoff, observed));
+    case "anomaly":
+      return finalize(buildAnomaly(data, date, cutoff, observed));
+    case "notice":
+      return finalize(buildNotice(data, date, cutoff, observed));
+    case "news":
+      return finalize(buildNews(data, date, cutoff, observed));
+    default:
+      throw new Error(MALFORMED_MESSAGE);
+  }
+}
+
 // server/close-store.ts
 import { mkdir, readFile, rename, writeFile, readdir, unlink } from "node:fs/promises";
 import { join } from "node:path";
@@ -1745,6 +1963,77 @@ function archive(files) {
   };
 }
 
+// server/brief-events.ts
+var labels2 = { dragon: "\u9F99\u864E\u699C", monitor: "\u91CD\u70B9\u76D1\u63A7", anomaly: "\u5F02\u52A8", notice: "\u516C\u544A", news: "\u65B0\u95FB" };
+var stamp = (n) => new Date(n + 288e5).toISOString().slice(0, 19).replace("T", " ");
+async function loadEvents(key, code, date, captured, get, clock = Date.now) {
+  if (!key) throw Error("\u8BF7\u5148\u914D\u7F6E\u540C\u82B1\u987A\u5BC6\u94A5\u3002");
+  const started = clock();
+  if (!stockCode.test(code) || !validDate(date) || !Number.isSafeInteger(captured) || captured < closeTime(date) || captured > started) throw Error("\u4E2A\u80A1\u4EE3\u7801\u6216\u6536\u76D8\u5FEB\u7167\u65F6\u70B9\u65E0\u6548\u3002");
+  const today = shDate(started) === date;
+  const historicalCutoff = Math.min(captured, Date.parse(date + "T23:59:59.999+08:00"));
+  const signal = AbortSignal.timeout(45e3);
+  const rows = [], coverage = [];
+  let stopped = "";
+  async function source(kind, path2, params) {
+    const label = labels2[kind];
+    if (stopped) {
+      coverage.push(label + " \xB7 \u5DF2\u6682\u505C");
+      return;
+    }
+    try {
+      const data = await fuyaoData(key, path2, params, label, signal, get);
+      const observed = clock();
+      const items = eventRows(kind, data, code, date, today ? observed : historicalCutoff, observed);
+      const kept = items.slice(0, kind === "news" ? 5 : 3);
+      const partial = items.length > kept.length || kind === "news" && data.has_more || kind === "anomaly" && data.was_truncated || kind === "monitor" && data.pagination?.has_next || kind === "notice" && data.items.length && data.items.at(-1)?.date >= date;
+      coverage.push(label + " \xB7 " + (kept.length ? kept.length + " \u6761" : "\u672A\u5339\u914D") + (partial ? "\uFF08\u90E8\u5206\uFF09" : ""));
+      rows.push(...kept.map((row) => ({ ...row, observed })));
+    } catch (err) {
+      const status = err.fuyaoCode;
+      if (status === 2001) stopped = "\u5BC6\u94A5\u65E0\u6548";
+      if (status === 4001) stopped = "\u989D\u5EA6\u6216\u9891\u7387\u53D7\u9650";
+      if (signal.aborted) stopped = "\u8BF7\u6C42\u8D85\u65F6";
+      coverage.push(label + " \xB7 " + (stopped || (status === 2003 ? "\u65E0\u6743\u9650" : status === 3002 ? "\u672A\u5C31\u7EEA" : "\u67E5\u8BE2\u5931\u8D25")));
+    }
+  }
+  await source("anomaly", "news/anomaly/analysis", { thscode: code, begin_date: date, end_date: date });
+  if (today) {
+    await source("dragon", "a-share/special-data/dragon-tiger-list", { board_type: "all", date });
+    await source("monitor", "a-share/special-data/abnormal-monitor-list", { state: "current", page: "1", size: "30" });
+    await source("notice", "news/notice/list", { thscode: code, ctime: "0", limit: "100" });
+  } else coverage.push("\u9F99\u864E\u699C\u3001\u91CD\u70B9\u76D1\u63A7\u4E0E\u516C\u544A\u7F3A\u5C11\u7CBE\u786E\u53D1\u5E03\u65F6\u95F4\uFF0C\u5386\u53F2\u8865\u67E5\u5DF2\u8DF3\u8FC7");
+  await source("news", "news/stock/timeline-list", { thscode: code, offset: "first", size: "100" });
+  const end = clock();
+  if (shDate(end) !== shDate(started) || end < started || rows.some((r) => r.observed > end))
+    throw Error("\u67E5\u8BE2\u671F\u95F4\u65E5\u671F\u6216\u65F6\u949F\u53D8\u5316\uFF0C\u8BF7\u91CD\u8BD5\u3002");
+  if (!rows.length) throw Error("\u6CA1\u6709\u53EF\u6838\u5B9E\u7684\u540C\u65E5\u4E8B\u4EF6\uFF0C\u672A\u53E6\u5B58\u3002" + coverage.join("\uFF0C"));
+  return { captured: end, cutoff: today ? end : historicalCutoff, coverage, rows };
+}
+async function eventSnapshot(base, code, read) {
+  if (!stockCode.test(code) || base.events) throw Error("\u8BF7\u9009\u62E9\u539F\u59CB\u5FEB\u7167\u548C\u6709\u6548\u4E2A\u80A1\u3002");
+  const { rows, coverage, captured, cutoff } = await read(
+    "close/events",
+    { code, date: base.date, captured: String(base.captured) }
+  );
+  const events = { originalId: base.id, originalCaptured: base.captured, code, cutoff, coverage };
+  const stock = [base.themes?.stocks[code]?.name, code].filter(Boolean).join(" ");
+  const extra = rows.map((row, i) => {
+    const when = row.published === null ? "\u53D1\u5E03\u65F6\u95F4\u672A\u63D0\u4F9B \xB7 \u91C7\u96C6 " + stamp(row.observed) : "\u53D1\u5E03 " + stamp(row.published) + (row.published > closeTime(base.date) ? "\uFF08\u76D8\u540E\uFF09" : "");
+    return {
+      id: "E" + (i + 1),
+      area: "events",
+      label: row.kind === "monitor" ? stock : stock + " \xB7 " + labels2[row.kind],
+      value: (row.hypothesis ? "\u5047\u8BBE \xB7 " : "") + row.title,
+      detail: row.detail,
+      source: row.source + " \xB7 " + when,
+      ...row.url && { url: row.url }
+    };
+  });
+  const id = createHash2("sha256").update(JSON.stringify({ events, extra })).digest("hex").slice(0, 32);
+  return { ...base, id, captured, events, evidence: [...base.evidence, ...extra] };
+}
+
 // server/brief-service.ts
 import { randomUUID as randomUUID2 } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -1796,6 +2085,30 @@ import { join as join2, resolve } from "node:path";
 import { parseEnv } from "node:util";
 import http from "node:http";
 import https from "node:https";
+
+// src/shared/access.ts
+var deepseekBase = "https://api.deepseek.com";
+var openaiBase = "https://api.openai.com/v1";
+function defaultModel(base) {
+  return base === deepseekBase ? "deepseek-flash" : "";
+}
+
+// server/config.ts
+function deploymentFor(mode, origin, extra) {
+  if (mode === "local" && !origin && !extra) return;
+  if (mode !== "public") throw Error("\u516C\u7F51\u914D\u7F6E\u9700\u6307\u5B9A DEPLOY_MODE=public\u3002");
+  const valid = (raw, base) => {
+    const u = URL.parse(raw);
+    if (!u || u.protocol !== "https:" || u.username || u.password || u.search || u.hash || raw !== u.origin + (base && u.pathname !== "/" ? u.pathname : "") || base && !/^\/[A-Za-z0-9._~/-]*$/.test(u.pathname))
+      throw Error("\u8BF7\u68C0\u67E5 PUBLIC_ORIGIN \u6216 AI_API_BASES\uFF0C\u987B\u4F7F\u7528 HTTPS\uFF0C\u4E0D\u80FD\u5305\u542B\u51ED\u636E\u3001\u67E5\u8BE2\u53C2\u6570\u6216\u7247\u6BB5\u3002");
+    return raw;
+  };
+  const urls = extra.split(",").map((s) => s.trim().replace(/\/+$/, "")).filter(Boolean);
+  return {
+    origin: origin ? valid(origin.replace(/\/+$/, ""), false) : void 0,
+    bases: [.../* @__PURE__ */ new Set([deepseekBase, openaiBase, ...urls.map((b) => valid(b, true))])]
+  };
+}
 var projectRoot = resolve(import.meta.dirname, "..");
 function settings(dir) {
   let file = {};
@@ -1807,16 +2120,25 @@ function settings(dir) {
   return file;
 }
 function readModelKey(dir = projectRoot, env = process.env) {
+  if (readConfig(dir, env).deployment) return "";
   return env.DEEPSEEK_API_KEY?.trim() || settings(dir).DEEPSEEK_API_KEY?.trim() || "";
+}
+function readCliModel(dir = projectRoot, env = process.env) {
+  if (readConfig(dir, env).deployment) return "";
+  const value = env.JIANWEI_CLI_MODEL?.trim() || settings(dir).JIANWEI_CLI_MODEL?.trim() || "trae-cn/deepseek-v4.1-flash[1m]";
+  if (!/^[a-zA-Z0-9][\w.-]*\/[\w.\[\]/:-]{1,120}$/.test(value)) throw Error("\u8BF7\u68C0\u67E5 JIANWEI_CLI_MODEL \u8DEF\u7531\u3002");
+  return value;
 }
 function readConfig(dir = projectRoot, env = process.env) {
   const file = settings(dir);
   const port2 = Number(env.PORT || file.PORT || 4317);
   if (!Number.isInteger(port2) || port2 < 1 || port2 > 65535)
     throw Error("PORT \u9700\u8981\u662F 1 \u5230 65535 \u4E4B\u95F4\u7684\u6574\u6570\u3002");
-  const fuyaoKey2 = env.FUYAO_API_KEY?.trim() || file.FUYAO_API_KEY?.trim() || "";
+  const option = (name) => env[name]?.trim() || file[name]?.trim() || "";
+  const deployment2 = deploymentFor(option("DEPLOY_MODE") || "local", option("PUBLIC_ORIGIN"), option("AI_API_BASES"));
+  const fuyaoKey = deployment2 ? "" : option("FUYAO_API_KEY");
   const marketProxy2 = env.MARKET_PROXY?.trim() || file.MARKET_PROXY?.trim() || "";
-  return { port: port2, fuyaoKey: fuyaoKey2, marketProxy: marketProxy2 };
+  return deployment2 ? { port: port2, fuyaoKey, marketProxy: marketProxy2, deployment: deployment2 } : { port: port2, fuyaoKey, marketProxy: marketProxy2 };
 }
 function configureProxy(marketProxy2, env = process.env) {
   const inherited = env.https_proxy || env.HTTPS_PROXY || env.http_proxy || env.HTTP_PROXY;
@@ -1845,7 +2167,7 @@ function configureProxy(marketProxy2, env = process.env) {
 }
 
 // server/brief-snapshot.ts
-import { createHash } from "node:crypto";
+import { createHash as createHash3 } from "node:crypto";
 
 // src/shared/feedback.ts
 function finite(value) {
@@ -2584,16 +2906,12 @@ async function buildSnapshot(read, clock = Date.now) {
     ...e,
     source: e.source.replace(/ · (?:就绪 )?\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/, "")
   })) };
-  const id = createHash("sha256").update(JSON.stringify(identity)).digest("hex").slice(0, 32);
+  const id = createHash3("sha256").update(JSON.stringify(identity)).digest("hex").slice(0, 32);
   return { ...body, id, captured };
 }
 
-// src/shared/brief.ts
-var areas = { market: "\u5E02\u573A\u72B6\u6001", style: "\u98CE\u683C\u504F\u597D", themes: "\u4E3B\u7EBF\u5019\u9009", rotation: "\u8F6E\u52A8\u53D8\u5316", risk: "\u98CE\u9669\u4E0E\u53CD\u4F8B" };
-
 // server/brief-model.ts
-var promptVersion = "close-brief-v3";
-var DEEPSEEK_URL = "https://api.deepseek.com/chat/completions";
+var promptVersion = "close-brief-v4";
 var ALLOWED_MODELS = /* @__PURE__ */ new Set(["deepseek-flash", "deepseek-v4-pro"]);
 var TIMEOUT_MS = 6e4;
 var MAX_RAW_LENGTH = 64 * 1024;
@@ -2609,6 +2927,7 @@ refs \u53EA\u5141\u8BB8\u5F15\u7528 evidence \u4E2D\u5B58\u5728\u7684 id\uFF0C\u
 \u7F3A\u5C11\u5386\u53F2\u57FA\u51C6\u65F6\uFF0C\u53EA\u63CF\u8FF0\u6837\u672C\u5185\u7684\u6BD4\u8F83\uFF0C\u4E0D\u5224\u65AD\u7EDD\u5BF9\u9AD8\u4F4E\u3001\u51B7\u6696\u3001\u7F55\u89C1\u7A0B\u5EA6\u3002\u6CA1\u6709\u5168\u5E02\u573A\u5E7F\u5EA6\u65F6\uFF0C\u4E0D\u628A\u5C40\u90E8\u6DA8\u505C\u7ED3\u6784\u5916\u63A8\u4E3A\u6574\u4E2A\u5E02\u573A\u7684\u7ED3\u8BBA\u3002
 \u5468\u671F\u9636\u6BB5\u53EA\u53EF\u5F15\u7528\u672C\u5730\u7ED9\u51FA\u7684\u5019\u9009\uFF0C\u8BF4\u660E\u4F9D\u636E\u4E0E\u53CD\u4F8B\uFF0C\u4FDD\u7559\u7F3A\u9879\u548C\u4E0D\u786E\u5B9A\u6027\u3002\u6CA1\u6709\u5019\u9009\u6216\u6682\u65E0\u6CD5\u5224\u65AD\u65F6\u4E0D\u8981\u63A8\u65AD\u9636\u6BB5\u3002\u98CE\u683C\u533A\u5206\u4E0A\u6DA8\u9886\u5148\u3001\u8DCC\u5E45\u8F83\u5C0F\u4E0E\u8DE8\u5468\u671F\u5206\u6B67\u3002\u98CE\u9669\u53EA\u89E3\u91CA\u6709\u8BC1\u636E\u7684\u89E6\u53D1\u9879\uFF0C\u7F3A\u6570\u636E\u4E0D\u7B49\u4E8E\u98CE\u9669\u6D88\u5931\u3002
 \u9898\u6750\u5F52\u5E76\u53EA\u8BF4\u660E\u5F53\u5929\u6DA8\u505C\u80A1\u91CD\u5408\u3002\u8DE8\u65E5\u9636\u6BB5\u53EA\u5F15\u7528\u6838\u5FC3\u6982\u5FF5\u672C\u5730\u5224\u5B9A\u4E0E\u5BF9\u5E94\u8BC1\u636E\uFF0C\u5173\u6CE8\u53CD\u4F8B\u3002\u7F3A\u5C11\u8FDE\u7EED\u8BB0\u5F55\u65F6\u4E0D\u8981\u636E\u70ED\u5EA6\u589E\u51CF\u63A8\u65AD\u9636\u6BB5\u3002\u4E0D\u8981\u8DE8\u7EC4\u52A0\u603B\u6216\u628A\u5173\u8054\u884C\u4E1A\u6DA8\u5E45\u5F53\u4F5C\u9898\u6750\u6536\u76CA\u3002
+\u4E2A\u80A1\u4E8B\u4EF6\u4EC5\u7528\u4E8E\u63D0\u51FA\u5F85\u6838\u5B9E\u5047\u8BBE\uFF0C\u4E0D\u80FD\u8BC1\u660E\u6DA8\u8DCC\u539F\u56E0\u3002\u4EC5\u5728 events \u7EC4\u89E3\u8BFB\u4E8B\u4EF6\u5E76\u53EA\u5F15\u7528\u672C\u7EC4\u8BC1\u636E\uFF0C\u4E0D\u628A\u4E8B\u4EF6\u5E26\u5165\u5176\u4ED6\u7EC4\u3002\u5206\u5F00\u5355\u65E5\u699C\u548C\u591A\u65E5\u699C\uFF0C\u4E0D\u76F8\u52A0\u3002\u76D8\u540E\u3001\u7F3A\u5C11\u53D1\u5E03\u65F6\u95F4\u7684\u5185\u5BB9\u4E0D\u80FD\u7528\u4E8E\u89E3\u91CA\u76D8\u4E2D\u8D70\u52BF\u3002\u5F02\u52A8\u89E3\u8BFB\u662F\u7B2C\u4E09\u65B9\u5047\u8BBE\uFF0C\u516C\u544A\u6216\u65B0\u95FB\u6807\u9898\u4E0D\u4EE3\u8868\u7ED3\u8BBA\u5DF2\u8BC1\u5B9E\u3002
 \u4E0D\u5F97\u7ED9\u51FA\u6295\u8D44\u5EFA\u8BAE\uFF0C\u4E0D\u5F97\u9884\u6D4B\u6DA8\u8DCC\u6216\u6982\u7387\u3002`;
 function messagesFor(snapshot2) {
   return {
@@ -2616,11 +2935,11 @@ function messagesFor(snapshot2) {
     user: JSON.stringify({
       date: snapshot2.date,
       evidence: snapshot2.evidence.map(({ id, area, label, value, detail, source }) => ({ id, area, label, value, detail, source })),
-      warnings: [...snapshot2.warnings]
+      warnings: snapshot2.events ? [...snapshot2.warnings, "\u4E2A\u80A1\u4E8B\u4EF6\u53EA\u53D6\u9996\u5C4F\uFF0C\u672A\u5339\u914D\u4E0D\u8868\u793A\u6CA1\u6709\u4E8B\u4EF6\u3002" + snapshot2.events.coverage.join("\uFF0C")] : [...snapshot2.warnings]
     })
   };
 }
-function isRecord3(value) {
+function isRecord4(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function parseFindings(raw, snapshot2) {
@@ -2631,7 +2950,7 @@ function parseFindings(raw, snapshot2) {
   } catch {
     throw Error("AI \u8FD4\u56DE\u5185\u5BB9\u4E0D\u662F\u6709\u6548 JSON\u3002");
   }
-  if (!isRecord3(root)) throw Error("AI \u8FD4\u56DE\u5185\u5BB9\u5FC5\u987B\u662F\u5BF9\u8C61\u3002");
+  if (!isRecord4(root)) throw Error("AI \u8FD4\u56DE\u5185\u5BB9\u5FC5\u987B\u662F\u5BF9\u8C61\u3002");
   const rootKeys = Object.keys(root);
   if (rootKeys.length !== 1 || rootKeys[0] !== "findings") throw Error("AI \u8FD4\u56DE\u5185\u5BB9\u53EA\u5141\u8BB8\u5305\u542B findings \u5B57\u6BB5\u3002");
   if (!Array.isArray(root.findings)) throw Error("findings \u5FC5\u987B\u662F\u6570\u7EC4\u3002");
@@ -2641,7 +2960,7 @@ function parseFindings(raw, snapshot2) {
   const requiredSet = new Set(required);
   const byArea = /* @__PURE__ */ new Map();
   for (const item of root.findings) {
-    if (!isRecord3(item)) throw Error("findings \u9879\u5FC5\u987B\u662F\u5BF9\u8C61\u3002");
+    if (!isRecord4(item)) throw Error("findings \u9879\u5FC5\u987B\u662F\u5BF9\u8C61\u3002");
     const keys = Object.keys(item);
     if (keys.length !== 3 || keys.some((key) => key !== "area" && key !== "text" && key !== "refs"))
       throw Error("findings \u9879\u53EA\u5141\u8BB8\u5305\u542B area\u3001text\u3001refs \u5B57\u6BB5\u3002");
@@ -2663,6 +2982,7 @@ function parseFindings(raw, snapshot2) {
       if (typeof rawRef !== "string" || rawRef.length === 0) throw Error("findings \u9879\u7684 refs \u53EA\u5141\u8BB8\u975E\u7A7A\u5B57\u7B26\u4E32\u3002");
       const evidence = byId.get(rawRef);
       if (!evidence) throw Error("findings \u9879\u5F15\u7528\u4E86\u672A\u77E5\u8BC1\u636E\u3002");
+      if (areaKey === "events" !== (evidence.area === "events")) throw Error("\u4E8B\u4EF6\u5047\u8BBE\u987B\u5355\u72EC\u5F15\u7528\u4E8B\u4EF6\u8BC1\u636E\u3002");
       if (seen.has(rawRef)) throw Error("findings \u9879\u7684 refs \u4E0D\u80FD\u91CD\u590D\u3002");
       seen.add(rawRef);
       refs.push(rawRef);
@@ -2680,22 +3000,26 @@ function parseFindings(raw, snapshot2) {
   return result;
 }
 function contentOf(data) {
-  if (!isRecord3(data) || !Array.isArray(data.choices) || data.choices.length === 0) throw Error();
+  if (!isRecord4(data) || !Array.isArray(data.choices) || data.choices.length === 0) throw Error();
   const first = data.choices[0];
-  if (!isRecord3(first) || !isRecord3(first.message) || typeof first.message.content !== "string") throw Error();
+  if (!isRecord4(first) || !isRecord4(first.message) || typeof first.message.content !== "string") throw Error();
   return first.message.content;
 }
 function requestError(error) {
-  if (isRecord3(error) && error.name === "TimeoutError") return Error("AI \u670D\u52A1\u8BF7\u6C42\u8D85\u65F6\u3002");
+  if (isRecord4(error) && error.name === "TimeoutError") return Error("AI \u670D\u52A1\u8BF7\u6C42\u8D85\u65F6\u3002");
   return Error("AI \u670D\u52A1\u8BF7\u6C42\u5931\u8D25\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002");
 }
 async function deepseek(key, model, snapshot2, request2 = fetch) {
   if (!key.trim()) throw Error("\u7F3A\u5C11 AI \u670D\u52A1\u5BC6\u94A5\u3002");
   if (!ALLOWED_MODELS.has(model)) throw Error("\u4E0D\u652F\u6301\u7684 AI \u6A21\u578B\u3002");
+  return chatCompletion(deepseekBase, key, model, snapshot2, request2);
+}
+async function chatCompletion(base, key, model, snapshot2, request2 = fetch) {
+  if (!key.trim()) throw Error("\u7F3A\u5C11 AI \u670D\u52A1\u5BC6\u94A5\u3002");
   const { system, user } = messagesFor(snapshot2);
   let response;
   try {
-    response = await request2(DEEPSEEK_URL, {
+    response = await request2(base + "/chat/completions", {
       method: "POST",
       redirect: "error",
       signal: AbortSignal.timeout(TIMEOUT_MS),
@@ -2706,7 +3030,7 @@ async function deepseek(key, model, snapshot2, request2 = fetch) {
           { role: "system", content: system },
           { role: "user", content: user }
         ],
-        thinking: { type: "disabled" },
+        ...base === deepseekBase ? { thinking: { type: "disabled" } } : {},
         response_format: { type: "json_object" },
         max_tokens: 2300
       })
@@ -2729,10 +3053,11 @@ async function deepseek(key, model, snapshot2, request2 = fetch) {
 }
 
 // server/brief-service.ts
-var cli = "workbuddy/deepseek-v4.1-flash[1m]";
 var CheckUnavailable = class extends Error {
 };
 async function claudeBrief(snapshot2) {
+  const cli = readCliModel();
+  if (!cli) throw Error("\u516C\u7F51\u6A21\u5F0F\u4E0D\u5141\u8BB8\u8C03\u7528\u672C\u673A\u6A21\u578B\u3002");
   const { system, user } = messagesFor(snapshot2);
   const cwd = await mkdtemp(join3(tmpdir(), "jianwei-"));
   try {
@@ -2780,9 +3105,9 @@ async function claudeBrief(snapshot2) {
   }
 }
 function configuredModel() {
-  const key = readModelKey();
+  const key = readModelKey(), cli = readCliModel();
   return {
-    models: key ? ["deepseek-flash", "deepseek-v4-pro", cli] : [cli],
+    models: [...key ? ["deepseek-flash", "deepseek-v4-pro"] : [], ...cli ? [cli] : []],
     run: (model, snapshot2) => model === cli ? claudeBrief(snapshot2) : deepseek(key, model, snapshot2)
   };
 }
@@ -2813,8 +3138,8 @@ function briefService(files, read, ai = configuredModel(), clock = Date.now) {
   }
   return {
     async index() {
-      const history2 = (await list("snap-")).map(({ id, date, captured }) => ({ id, date, captured }));
-      return { models: ai.models, history: history2.sort((a, b) => b.captured - a.captured) };
+      const history2 = (await list("snap-")).map(({ id, date, captured, events }) => ({ id, date, captured, ...events && { stock: events.code } }));
+      return { models: ai.models, history: history2.sort((a, b) => b.date.localeCompare(a.date) || b.captured - a.captured) };
     },
     view: (p) => load(p.get("id")),
     snapshot: () => once("snapshot", async () => {
@@ -2822,6 +3147,16 @@ function briefService(files, read, ai = configuredModel(), clock = Date.now) {
       if (!await files.read("snap-" + snap.id)) await files.save("snap-" + snap.id, snap);
       return load(snap.id);
     }),
+    events(p) {
+      const id = p.get("id"), code = p.get("code");
+      return once("events-" + id + "-" + code, async () => {
+        const { snapshot: snapshot2 } = await load(id);
+        const base = snapshot2.events ? (await load(snapshot2.events.originalId)).snapshot : snapshot2;
+        const next = await eventSnapshot(base, code, read);
+        if (!await files.read("snap-" + next.id)) await files.save("snap-" + next.id, next);
+        return load(next.id);
+      });
+    },
     generate(p) {
       const id = p.get("id"), model = p.get("model");
       return once(id + "/" + model, async () => {
@@ -2867,6 +3202,141 @@ function briefService(files, read, ai = configuredModel(), clock = Date.now) {
   };
 }
 
+// server/public-access.ts
+import { createHash as createHash4, randomBytes } from "node:crypto";
+import { join as join4 } from "node:path";
+var lifetime = 8 * 36e5;
+var token = () => randomBytes(32).toString("hex");
+var digest = (s) => createHash4("sha256").update(s).digest("hex");
+var AccessError = class extends Error {
+  status;
+  constructor(message, status = 400) {
+    super(message);
+    this.status = status;
+  }
+};
+function publicModel(keys) {
+  const name = keys?.aiKey ? keys.base + " \xB7 " + keys.model : "";
+  return {
+    models: name ? [name] : [],
+    run(model, snapshot2) {
+      if (!keys?.aiKey || model !== name) throw new AccessError("\u8BF7\u5148\u914D\u7F6E\u81EA\u5DF1\u7684 AI \u5BC6\u94A5\u3002", 403);
+      return chatCompletion(keys.base, keys.aiKey, keys.model, snapshot2);
+    }
+  };
+}
+async function readChange(req) {
+  if (req.headers["content-type"]?.split(";")[0].trim() !== "application/json")
+    throw new AccessError("\u8BF7\u4F7F\u7528 JSON \u63D0\u4EA4\u8BBE\u7F6E\u3002", 415);
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > 8192) throw new AccessError("\u5BC6\u94A5\u8BBE\u7F6E\u8FC7\u957F\u3002", 413);
+    chunks.push(chunk);
+  }
+  try {
+    const p = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    if (!p || typeof p !== "object" || Array.isArray(p) || !Object.keys(p).length || Object.keys(p).some((k) => !["marketKey", "aiKey", "base", "model"].includes(k))) throw Error();
+    for (const k of ["marketKey", "aiKey"]) {
+      if (p[k] != null && (typeof p[k] !== "string" || !/^[!-~]{1,2048}$/.test(p[k]))) throw Error();
+    }
+    if ("base" in p && typeof p.base !== "string") throw Error();
+    if ("model" in p && (typeof p.model !== "string" || !/^[\w][\w./:-]{0,119}$/.test(p.model))) throw Error();
+    return p;
+  } catch {
+    throw new AccessError("\u5BC6\u94A5\u6216\u6A21\u578B\u8BBE\u7F6E\u65E0\u6548\uFF0C\u8BF7\u68C0\u67E5\u540E\u91CD\u8BD5\u3002");
+  }
+}
+function update(p, bases, old) {
+  const base = bases.find((b) => b === (p.base ?? old?.base ?? bases[0]));
+  if (!base) throw new AccessError("\u8BF7\u9009\u62E9\u7AD9\u70B9\u5141\u8BB8\u7684 API \u5730\u5740\u3002");
+  if (base !== old?.base && p.base && !p.aiKey) throw new AccessError("\u5207\u6362 API \u5730\u5740\u9700\u8981\u91CD\u65B0\u586B\u5199 AI \u5BC6\u94A5\u3002");
+  const marketKey = p.marketKey === void 0 ? old?.marketKey ?? "" : p.marketKey ?? "";
+  const aiKey = p.aiKey === void 0 ? old?.aiKey ?? "" : p.aiKey ?? "";
+  const model = p.model ?? (base === old?.base ? old.model : defaultModel(base));
+  if (!old && !marketKey && !aiKey) throw new AccessError("\u8BF7\u81F3\u5C11\u586B\u5199\u4E00\u9879\u5BC6\u94A5\u3002");
+  if (aiKey && !model || !aiKey && (p.base || p.model) || model && [marketKey, aiKey].includes(model)) throw new AccessError("\u8BF7\u68C0\u67E5\u6A21\u578B\u540D\u79F0\u548C AI \u5BC6\u94A5\u3002");
+  return { marketKey, aiKey, base: aiKey ? base : bases[0], model: aiKey ? model : defaultModel(bases[0]) };
+}
+function cookie(req, name) {
+  const matches = (req.headers.cookie ?? "").split(";").map((s) => s.trim()).filter((s) => s.startsWith(name + "="));
+  const value = matches[0]?.slice(name.length + 1) ?? "";
+  return matches.length === 1 && /^[a-f0-9]{64}$/.test(value) ? value : "";
+}
+function publicAccess(config2, root = join4(import.meta.dirname, "..", ".jianwei"), clock = Date.now) {
+  const prefix = config2.origin ? "__Host-jw-" : "jw-preview-";
+  const attributes = "; HttpOnly; SameSite=Strict; Path=/" + (config2.origin ? "; Secure" : "");
+  const sessions = /* @__PURE__ */ new Map();
+  const storeFor = (id) => localFiles(join4(root, "public", id));
+  const { bases } = config2;
+  function forget(id) {
+    const active = sessions.get(id);
+    if (active) clearTimeout(active.timer);
+    sessions.delete(id);
+  }
+  function describe({ scope, session: s }) {
+    return {
+      mode: "public",
+      scope,
+      market: !!s?.marketKey,
+      ai: !!s?.aiKey,
+      bases,
+      base: s?.base ?? bases[0],
+      model: s?.model ?? defaultModel(bases[0]),
+      expires: s?.expires ?? null
+    };
+  }
+  async function identify(req) {
+    const space = cookie(req, prefix + "space");
+    if (!space) return { scope: "" };
+    const id = digest(space), files = storeFor(id);
+    if (await files.read("active") !== true) return { scope: "" };
+    const session = sessions.get(id);
+    if (session && clock() >= session.expires) forget(id);
+    const valid = session && session.expires > clock() && session.ticket === digest(cookie(req, prefix + "session"));
+    return { scope: id.slice(0, 24), files, session: valid ? session : void 0 };
+  }
+  async function change(req, res, visitor, exit) {
+    const patch = exit ? null : await readChange(req);
+    const space = visitor.scope ? cookie(req, prefix + "space") : token();
+    const id = digest(space);
+    const files = visitor.files ?? storeFor(id);
+    if (!patch) {
+      if (visitor.files) {
+        await files.save("active", false);
+        forget(id);
+      }
+      res.setHeader("Set-Cookie", ["space", "session"].map((n) => prefix + n + "=; Max-Age=0" + attributes));
+      return describe({ scope: "" });
+    }
+    if (visitor.scope && (await files.read("active") !== true || visitor.session && sessions.get(id) !== visitor.session || visitor.session && visitor.session.expires <= clock()))
+      throw new AccessError("\u914D\u7F6E\u5DF2\u53D8\u5316\u6216\u8FC7\u671F\uFF0C\u8BF7\u5237\u65B0\u540E\u91CD\u8BD5\u3002", 409);
+    const keys = update(patch, bases, visitor.session);
+    if (!sessions.has(id) && sessions.size >= 256) throw new AccessError("\u5F53\u524D\u8FDE\u63A5\u8F83\u591A\uFF0C\u8BF7\u7A0D\u540E\u518D\u8BD5\u3002", 429);
+    if (!visitor.scope) await files.save("active", true);
+    forget(id);
+    const ticket = token();
+    const keep = visitor.session && (patch.aiKey === void 0 && keys.aiKey || patch.marketKey === void 0 && keys.marketKey);
+    const expires = keep ? visitor.session.expires : clock() + lifetime;
+    const session = keys.aiKey || keys.marketKey ? {
+      ...keys,
+      ticket: digest(ticket),
+      expires,
+      timer: setTimeout(() => forget(id), expires - clock()).unref()
+    } : void 0;
+    if (session) sessions.set(id, session);
+    res.setHeader("Set-Cookie", [
+      prefix + "space=" + space + "; Max-Age=15552000" + attributes,
+      prefix + "session=" + (session ? ticket : "; Max-Age=0") + attributes
+    ]);
+    return describe({ scope: id.slice(0, 24), session });
+  }
+  return { identify, describe, change, close: () => {
+    for (const id of sessions.keys()) forget(id);
+  } };
+}
+
 // server/index.ts
 var types = {
   ".html": "text/html",
@@ -2878,9 +3348,10 @@ var types = {
   ".woff2": "font/woff2",
   ".json": "application/json"
 };
-var { port, fuyaoKey, marketProxy } = readConfig();
-function defaultSources(caches, saved) {
+var { port, fuyaoKey: localKey, marketProxy, deployment } = readConfig();
+function defaultSources(caches, saved, fuyaoKey) {
   const tape = sharedTape(fuyaoKey);
+  const historyCache = /* @__PURE__ */ new Map();
   const pool = (date, kind) => refresh(
     "sentiment/pools",
     new URLSearchParams({ date, kind }),
@@ -2889,6 +3360,7 @@ function defaultSources(caches, saved) {
   );
   const sources = /* @__PURE__ */ new Map([
     ["radar", () => radar(fuyaoKey, pool).then((data) => saved.radar(data))],
+    ["close/events", (p) => loadEvents(fuyaoKey, p.get("code"), p.get("date"), Number(p.get("captured")))],
     ["close/themes", (p) => {
       const codes = p.get("codes").split(",");
       if (codes.length > 6 || codes.some((c) => !/^ti\d{6}$/.test(c))) throw Error("\u9898\u6750\u6307\u6570\u4EE3\u7801\u65E0\u6548\u3002");
@@ -2926,7 +3398,7 @@ function defaultSources(caches, saved) {
       }
       return data;
     }],
-    ["sentiment/history", () => history(fuyaoKey).then((data) => saved.history(data))],
+    ["sentiment/history", () => history(fuyaoKey, void 0, Date.now(), historyCache).then((data) => saved.history(data))],
     ["sentiment/ladder", () => loadLadder(fuyaoKey)],
     ["sentiment/feedback", (p) => loadFeedback(fuyaoKey, p.get("date"), {
       tape,
@@ -2949,7 +3421,7 @@ function refresh(source, params, caches, loaders) {
   const current = { until: Infinity, result: Promise.resolve() };
   const ttl = ["radar", "sentiment", "sentiment/pools", "sentiment/feedback", "sentiment/ladder", "industry/detail"].includes(source) ? 6e4 : 3e5;
   current.result = Promise.resolve().then(() => loaders.get(source)(params)).then((data) => {
-    const partial = source === "sentiment/history" && data?.warnings?.length;
+    const partial = source === "close/events" || source === "sentiment/history" && data?.warnings?.length;
     current.until = partial ? 0 : Date.now() + ttl;
     return data;
   }).catch((error) => {
@@ -2959,23 +3431,43 @@ function refresh(source, params, caches, loaders) {
   caches.set(key, current);
   return current.result;
 }
-function createServer(loaders, options = {}) {
+function services(files, marketKey, model, loaders) {
   const caches = /* @__PURE__ */ new Map();
-  const files = localFiles(options.storeDir);
-  const sources = loaders ? new Map(loaders) : defaultSources(caches, archive(files));
+  const sources = loaders ? new Map(loaders) : defaultSources(caches, archive(files), marketKey);
   const brief = briefService(files, (name, params) => {
     if (name === "saved/members") return files.read("members-" + params.date + "-" + params.code);
     if (name.startsWith("saved/")) return files.read(name.slice(6) + "-" + params.date);
     return refresh(name, new URLSearchParams(params), caches, sources);
-  }, options.model);
+  }, model);
   for (const [name, loader] of Object.entries(brief)) sources.set("brief/" + name, loader);
   sources.set("industry/archive", async (p) => {
     const date = p.get("date"), code = p.get("code");
     const saved = await files.read("members-" + date + "-" + code);
     return closedMembers(saved, date, code, Date.now()) ? saved : null;
   });
+  return { caches, sources };
+}
+function createServer(loaders, options = {}) {
+  const mode = options.deployment ?? deployment;
+  const access = mode ? publicAccess(mode, options.storeDir) : null;
+  const local = access ? null : services(localFiles(options.storeDir), localKey, options.model, loaders);
+  const sessions = /* @__PURE__ */ new WeakMap();
+  const free = { sources: /* @__PURE__ */ new Map([["tencent", () => tencent()]]), caches: /* @__PURE__ */ new Map() };
+  function forVisitor({ session, files }, source) {
+    if (source === "tencent") return free;
+    if (source === "brief/generate") {
+      if (!session?.aiKey) throw new AccessError("\u8BF7\u5148\u5728\u300C\u5BC6\u94A5\u8BBE\u7F6E\u300D\u586B\u5199\u81EA\u5DF1\u7684 AI \u5BC6\u94A5\u3002", 403);
+    } else if (!["brief/index", "brief/view", "industry/archive"].includes(source) && !session?.marketKey)
+      throw new AccessError("\u8BF7\u5148\u5728\u300C\u5BC6\u94A5\u8BBE\u7F6E\u300D\u586B\u5199\u81EA\u5DF1\u7684\u540C\u82B1\u987A\u5BC6\u94A5\u3002", 403);
+    if (!files) throw new AccessError("\u8BF7\u5148\u914D\u7F6E\u81EA\u5DF1\u7684\u5BC6\u94A5\u4EE5\u4F7F\u7528\u4E2A\u4EBA\u5B58\u6863\u3002", 403);
+    const existing = session && sessions.get(session);
+    if (existing) return existing;
+    const instance = services(files, session?.marketKey ?? "", publicModel(session), loaders);
+    if (session) sessions.set(session, instance);
+    return instance;
+  }
   const distRoot = path.resolve(options.dist ?? path.join(import.meta.dirname, "..", "dist"));
-  return http2.createServer(async (req, res) => {
+  const server2 = http2.createServer(async (req, res) => {
     const send = (status, body, type = "text/plain") => {
       res.writeHead(status, {
         "Content-Type": type + "; charset=utf-8",
@@ -2988,7 +3480,9 @@ function createServer(loaders, options = {}) {
     };
     const host = req.headers.host;
     const hosted = Boolean(process.env.VERCEL || process.env.JIANWEI_HOSTED);
-    if (!hosted && !["localhost", "127.0.0.1"].some((ip) => host === ip + ":" + req.socket.localPort)) return send(403, "Forbidden");
+    const origin = mode?.origin ?? (hosted ? "https://" + host : "http://" + host);
+    const forwardedProto = req.headers["x-forwarded-proto"];
+    if (mode?.origin ? host !== new URL(mode.origin).host || forwardedProto !== void 0 && forwardedProto !== "https" : !hosted && (!["localhost", "127.0.0.1"].some((ip) => host === ip + ":" + req.socket.localPort) || Object.keys(req.headers).some((k) => k === "forwarded" || k.startsWith("x-forwarded-")))) return send(403, "Forbidden");
     const name = req.url === "/" ? "index.html" : (req.url ?? "").slice(1).split("?")[0];
     if (req.method === "GET" && !name.startsWith("api/")) {
       let decoded;
@@ -3011,13 +3505,34 @@ function createServer(loaders, options = {}) {
       }
       return send(404, "Not found");
     }
-    if (req.method === "POST" && name.startsWith("api/") && !name.startsWith("api/close/") && sources.has(name.slice(4))) {
-      if (!["http://" + host, "https://" + host].includes(req.headers.origin ?? "") || req.headers["x-market-action"] !== "sync")
+    if (req.method === "POST" && name.startsWith("api/") && !name.startsWith("api/close/")) {
+      if (req.headers.origin !== origin || req.headers["x-market-action"] !== "sync")
         return send(403, "Forbidden");
       try {
         const source = name.slice(4);
         const params = new URLSearchParams((req.url ?? "").split("?")[1]);
-        if (source === "brief/view" || source === "brief/generate" || source === "brief/check") {
+        const json = (value) => send(200, JSON.stringify(value), "application/json");
+        let ctx = local;
+        if (access) {
+          const visitor = await access.identify(req);
+          if (source === "access" && !params.size) return json(access.describe(visitor));
+          if ((req.headers["x-jianwei-scope"] ?? "") !== visitor.scope)
+            throw new AccessError("\u4E2A\u4EBA\u5B58\u6863\u5DF2\u5207\u6362\uFF0C\u8BF7\u5237\u65B0\u5F53\u524D\u9875\u9762\u3002", 409);
+          if (source === "access/save" || source === "access/exit") {
+            if (params.size) throw new AccessError("\u8BBE\u7F6E\u4E0D\u63A5\u53D7\u7F51\u5740\u53C2\u6570\u3002");
+            return json(await access.change(req, res, visitor, source === "access/exit"));
+          }
+          if (source === "brief/index" && !visitor.files && !params.size) return json({ models: [], history: [] });
+          if (source === "brief/generate" && visitor.session?.aiKey && !publicModel(visitor.session).models.includes(params.get("model") ?? ""))
+            throw new AccessError("\u53EA\u80FD\u4F7F\u7528\u5F53\u524D\u5BC6\u94A5\u8BBE\u7F6E\u4E2D\u7684\u6A21\u578B\u3002", 403);
+          ctx = forVisitor(visitor, source);
+        } else if (source === "access" && !params.size) return json({ mode: "local" });
+        if (!ctx?.sources.has(source)) return send(404, "Not found");
+        const { sources, caches } = ctx;
+        if (source === "brief/events") {
+          if (params.size !== 2 || !/^[a-f0-9]{32}$/.test(params.get("id") ?? "") || !stockCode.test(params.get("code") ?? ""))
+            return send(400, JSON.stringify({ error: "\u5FEB\u7167\u7F16\u53F7\u6216\u4E2A\u80A1\u4EE3\u7801\u65E0\u6548\u3002" }), "application/json");
+        } else if (source === "brief/view" || source === "brief/generate" || source === "brief/check") {
           const generate = source === "brief/generate";
           if (params.size !== (generate ? 3 : 1) || !/^[a-f0-9]{32}$/.test(params.get("id") ?? "") || generate && (!/^[01]$/.test(params.get("again") ?? "") || !params.get("model")))
             return send(400, JSON.stringify({ error: "\u7814\u5224\u53C2\u6570\u65E0\u6548\u3002" }), "application/json");
@@ -3038,8 +3553,9 @@ function createServer(loaders, options = {}) {
         } else if (params.size) return send(400, JSON.stringify({ error: "\u8BF7\u6C42\u53C2\u6570\u65E0\u6548\u3002" }), "application/json");
         params.sort();
         const data = source.startsWith("brief/") || source === "industry/archive" ? await sources.get(source)(params) : await refresh(source, params, caches, sources);
-        send(200, JSON.stringify(data), "application/json");
+        json(data);
       } catch (error) {
+        if (error instanceof AccessError) return send(error.status, JSON.stringify({ error: error.message }), "application/json");
         const message = error.message;
         const msg = /^(?:[一-鿿]|AI )/.test(message) ? message : "\u672C\u5730\u670D\u52A1\u6682\u65F6\u4E0D\u53EF\u7528\uFF0C\u8BF7\u68C0\u67E5\u7F51\u7EDC\u6216\u5B58\u6863\u6743\u9650\u3002";
         send(error instanceof CheckUnavailable ? 409 : 502, JSON.stringify({ error: msg }), "application/json");
@@ -3048,6 +3564,8 @@ function createServer(loaders, options = {}) {
     }
     send(404, "Not found");
   });
+  if (access) server2.once("close", access.close);
+  return server2;
 }
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
   const distIndex = path.join(import.meta.dirname, "..", "dist", "index.html");
@@ -3069,8 +3587,8 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
   });
   server2.listen(port, "127.0.0.1", () => {
     const address = server2.address();
-    const url = "http://127.0.0.1:" + (typeof address === "object" && address ? address.port : port) + "/";
-    console.log("\u89C1\u5FAE \xB7 A \u80A1\u884C\u4E1A\u8F6E\u52A8  " + url + "   (Ctrl+C \u505C\u6B62)");
+    const url = deployment?.origin ?? "http://127.0.0.1:" + (typeof address === "object" && address ? address.port : port) + "/";
+    console.log("\u89C1\u5FAE \xB7 " + (deployment ? "\u516C\u7F51\u81EA\u5E26\u5BC6\u94A5" : "\u672C\u5730\u6A21\u5F0F") + "  " + url + "   (Ctrl+C \u505C\u6B62)");
     if (process.argv.includes("--open") && process.platform === "win32")
       import("node:child_process").then(({ spawn }) => spawn("rundll32.exe", ["url.dll,FileProtocolHandler", url], { windowsHide: true, stdio: "ignore" }).unref());
   });

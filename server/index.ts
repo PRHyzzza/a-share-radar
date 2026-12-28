@@ -16,11 +16,15 @@ import {loadStyles} from './styles.ts';
 import type {LimitPoolPayload} from '../src/shared/limit-pools.ts';
 import type {LadderPayload} from '../src/shared/ladder.ts';
 import {validDate} from '../src/shared/rotation.ts';
-import {archive, closedMembers, localFiles} from './close-store.ts';
+import {stockCode} from '../src/shared/brief.ts';
+import {loadEvents} from './brief-events.ts';
+import {archive, closedMembers, localFiles, type Store} from './close-store.ts';
 import type {IndustryDetail} from '../src/shared/industry.ts';
+import type {BoardStats} from '../src/shared/types.ts';
 import {briefService, CheckUnavailable, type BriefModel} from './brief-service.ts';
 import type {SectorRef} from '../src/shared/radar.ts';
-import {readConfig, configureProxy} from './config.ts';
+import {readConfig, configureProxy, type PublicDeployment} from './config.ts';
+import {AccessError, publicAccess, publicModel, type Visitor} from './public-access.ts';
 
 export type Loader = (params: URLSearchParams) => unknown | Promise<unknown>;
 export type Loaders = Map<string, Loader>;
@@ -29,6 +33,7 @@ export interface ServerOptions {
   dist?: string;
   storeDir?: string;
   model?: BriefModel;
+  deployment?: PublicDeployment;
 }
 
 const types: Record<string, string> = {
@@ -37,13 +42,15 @@ const types: Record<string, string> = {
   '.woff2': 'font/woff2', '.json': 'application/json'
 };
 
-const {port, fuyaoKey, marketProxy} = readConfig();
-function defaultSources(caches: Cache, saved: ReturnType<typeof archive>): Loaders {
+const {port, fuyaoKey: localKey, marketProxy, deployment} = readConfig();
+function defaultSources(caches: Cache, saved: ReturnType<typeof archive>, fuyaoKey: string): Loaders {
   const tape = sharedTape(fuyaoKey);
+  const historyCache = new Map<string,BoardStats>();
   const pool = (date: string, kind: string) => refresh('sentiment/pools', new URLSearchParams({date, kind}),
     caches, sources) as Promise<LimitPoolPayload>;
   const sources: Loaders = new Map<string, Loader>([
     ['radar', () => radar(fuyaoKey, pool).then(data => saved.radar(data))],
+    ['close/events', p => loadEvents(fuyaoKey, p.get('code')!, p.get('date')!, Number(p.get('captured')))],
     ['close/themes', p => {
       const codes = p.get('codes')!.split(',');
       if (codes.length > 6 || codes.some(c => !/^ti\d{6}$/.test(c))) throw Error('题材指数代码无效。');
@@ -75,7 +82,7 @@ function defaultSources(caches: Cache, saved: ReturnType<typeof archive>): Loade
       }
       return data;
     }],
-    ['sentiment/history', () => history(fuyaoKey).then(data => saved.history(data))],
+    ['sentiment/history', () => history(fuyaoKey, undefined, Date.now(), historyCache).then(data => saved.history(data))],
     ['sentiment/ladder', () => loadLadder(fuyaoKey)],
     ['sentiment/feedback', p => loadFeedback(fuyaoKey, p.get('date')!, {
       tape,
@@ -102,7 +109,7 @@ function refresh(source: string, params: URLSearchParams, caches: Cache, loaders
   const ttl = ['radar', 'sentiment', 'sentiment/pools', 'sentiment/feedback', 'sentiment/ladder', 'industry/detail']
     .includes(source) ? 60000 : 300000;
   current.result = Promise.resolve().then(() => loaders.get(source)!(params)).then(data => {
-    const partial = source === 'sentiment/history' && (data as {warnings?: string[]})?.warnings?.length;
+    const partial = source === 'close/events' || (source === 'sentiment/history' && (data as {warnings?: string[]})?.warnings?.length);
     current.until = partial ? 0 : Date.now() + ttl;
     return data;
   }).catch(error => { caches.delete(key); throw error; });
@@ -110,23 +117,44 @@ function refresh(source: string, params: URLSearchParams, caches: Cache, loaders
   return current.result;
 }
 
-export function createServer(loaders?: Loaders, options: ServerOptions = {}) {
+function services(files: Store, marketKey: string, model?: BriefModel, loaders?: Loaders) {
   const caches: Cache = new Map();
-  const files = localFiles(options.storeDir);
-  const sources = loaders ? new Map(loaders) : defaultSources(caches, archive(files));
+  const sources = loaders ? new Map(loaders) : defaultSources(caches, archive(files), marketKey);
   const brief = briefService(files, <T>(name: string, params?: Record<string, string>) => {
     if (name === 'saved/members') return files.read('members-' + params!.date + '-' + params!.code) as Promise<T>;
     if (name.startsWith('saved/')) return files.read(name.slice(6) + '-' + params!.date) as Promise<T>;
     return refresh(name, new URLSearchParams(params), caches, sources) as Promise<T>;
-  }, options.model);
+  }, model);
   for (const [name, loader] of Object.entries(brief)) sources.set('brief/' + name, loader);
   sources.set('industry/archive', async p => {
     const date = p.get('date')!, code = p.get('code')!;
     const saved = await files.read<IndustryDetail>('members-' + date + '-' + code);
     return closedMembers(saved, date, code, Date.now()) ? saved : null;
   });
+  return {caches,sources};
+}
+
+export function createServer(loaders?: Loaders, options: ServerOptions = {}) {
+  const mode = options.deployment ?? deployment;
+  const access = mode ? publicAccess(mode, options.storeDir) : null;
+  const local = access ? null : services(localFiles(options.storeDir), localKey, options.model, loaders);
+  const sessions = new WeakMap<NonNullable<Visitor['session']>,ReturnType<typeof services>>();
+  const free = {sources:new Map<string,Loader>([['tencent',()=>tencent()]]),caches:new Map() as Cache};
+  function forVisitor({session,files}:Visitor, source:string) {
+    if (source === 'tencent') return free;
+    if (source === 'brief/generate') {
+      if (!session?.aiKey) throw new AccessError('请先在「密钥设置」填写自己的 AI 密钥。',403);
+    } else if (!['brief/index','brief/view','industry/archive'].includes(source) && !session?.marketKey)
+      throw new AccessError('请先在「密钥设置」填写自己的同花顺密钥。',403);
+    if (!files) throw new AccessError('请先配置自己的密钥以使用个人存档。',403);
+    const existing = session && sessions.get(session);
+    if (existing) return existing;
+    const instance = services(files, session?.marketKey ?? '', publicModel(session), loaders);
+    if (session) sessions.set(session, instance);
+    return instance;
+  }
   const distRoot = path.resolve(options.dist ?? path.join(import.meta.dirname, '..', 'dist'));
-  return http.createServer(async (req, res) => {
+  const server = http.createServer(async (req, res) => {
     const send = (status: number, body: string | Buffer, type = 'text/plain') => {
       res.writeHead(status, {
         'Content-Type': type + '; charset=utf-8', 'Cache-Control': 'no-store',
@@ -137,9 +165,14 @@ export function createServer(loaders?: Loaders, options: ServerOptions = {}) {
     };
     const host = req.headers.host;
     // Hosted mode (e.g. Vercel) serves behind a public hostname over HTTPS;
-    // local mode keeps the loopback-only guard.
+    // local mode keeps the loopback-only guard. Public BYOK mode with a
+    // configured PUBLIC_ORIGIN keeps master's strict host/proto check.
     const hosted = Boolean(process.env.VERCEL || process.env.JIANWEI_HOSTED);
-    if (!hosted && !['localhost', '127.0.0.1'].some(ip => host === ip + ':' + req.socket.localPort)) return send(403, 'Forbidden');
+    const origin = mode?.origin ?? (hosted ? 'https://' + host : 'http://' + host);
+    const forwardedProto = req.headers['x-forwarded-proto'];
+    if (mode?.origin ? host !== new URL(mode.origin).host || (forwardedProto !== undefined && forwardedProto !== 'https') :
+        !hosted && (!['localhost','127.0.0.1'].some(ip=>host === ip + ':' + req.socket.localPort) ||
+        Object.keys(req.headers).some(k=>k==='forwarded'||k.startsWith('x-forwarded-')))) return send(403, 'Forbidden');
     const name = req.url === '/' ? 'index.html' : (req.url ?? '').slice(1).split('?')[0];
     if (req.method === 'GET' && !name.startsWith('api/')) {
       // Only ever serve built frontend files from dist/, never project sources or .env.
@@ -156,13 +189,35 @@ export function createServer(loaders?: Loaders, options: ServerOptions = {}) {
       }
       return send(404, 'Not found');
     }
-    if (req.method === 'POST' && name.startsWith('api/') && !name.startsWith('api/close/') && sources.has(name.slice(4))) {
-      if (!['http://' + host, 'https://' + host].includes(req.headers.origin ?? '') || req.headers['x-market-action'] !== 'sync')
+    if (req.method === 'POST' && name.startsWith('api/') && !name.startsWith('api/close/')) {
+      if (req.headers.origin !== origin || req.headers['x-market-action'] !== 'sync')
         return send(403, 'Forbidden');
       try {
         const source = name.slice(4);
         const params = new URLSearchParams((req.url ?? '').split('?')[1]);
-        if (source === 'brief/view' || source === 'brief/generate' || source === 'brief/check') {
+        const json = (value:unknown) => send(200,JSON.stringify(value),'application/json');
+        let ctx = local;
+        if (access) {
+          const visitor = await access.identify(req);
+          if (source === 'access' && !params.size) return json(access.describe(visitor));
+          if ((req.headers['x-jianwei-scope'] ?? '') !== visitor.scope)
+            throw new AccessError('个人存档已切换，请刷新当前页面。',409);
+          if (source === 'access/save' || source === 'access/exit') {
+            if (params.size) throw new AccessError('设置不接受网址参数。');
+            return json(await access.change(req,res,visitor,source==='access/exit'));
+          }
+          if (source==='brief/index' && !visitor.files && !params.size) return json({models:[], history:[]});
+          if (source === 'brief/generate' && visitor.session?.aiKey &&
+              !publicModel(visitor.session).models.includes(params.get('model') ?? ''))
+            throw new AccessError('只能使用当前密钥设置中的模型。',403);
+          ctx = forVisitor(visitor,source);
+        } else if (source === 'access' && !params.size) return json({mode:'local'});
+        if (!ctx?.sources.has(source)) return send(404, 'Not found');
+        const {sources,caches} = ctx;
+        if (source === 'brief/events') {
+          if (params.size !== 2 || !/^[a-f0-9]{32}$/.test(params.get('id') ?? '') || !stockCode.test(params.get('code') ?? ''))
+            return send(400, JSON.stringify({error: '快照编号或个股代码无效。'}), 'application/json');
+        } else if (source === 'brief/view' || source === 'brief/generate' || source === 'brief/check') {
           const generate = source === 'brief/generate';
           if (params.size !== (generate ? 3 : 1) || !/^[a-f0-9]{32}$/.test(params.get('id') ?? '') ||
               (generate && (!/^[01]$/.test(params.get('again') ?? '') || !params.get('model'))))
@@ -188,8 +243,9 @@ export function createServer(loaders?: Loaders, options: ServerOptions = {}) {
         params.sort();
         const data = source.startsWith('brief/') || source === 'industry/archive'
           ? await sources.get(source)!(params) : await refresh(source, params, caches, sources);
-        send(200, JSON.stringify(data), 'application/json');
+        json(data);
       } catch (error) {
+        if (error instanceof AccessError) return send(error.status,JSON.stringify({error:error.message}),'application/json');
         // Only expose our Chinese error messages. Never relay request headers or raw API responses.
         const message = (error as Error).message;
         const msg = /^(?:[一-鿿]|AI )/.test(message) ? message : '本地服务暂时不可用，请检查网络或存档权限。';
@@ -199,6 +255,8 @@ export function createServer(loaders?: Loaders, options: ServerOptions = {}) {
     }
     send(404, 'Not found');
   });
+  if (access) server.once('close',access.close);
+  return server;
 }
 
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
@@ -221,8 +279,8 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
   });
   server.listen(port, '127.0.0.1', () => {
     const address = server.address();
-    const url = 'http://127.0.0.1:' + (typeof address === 'object' && address ? address.port : port) + '/';
-    console.log('见微 · A 股行业轮动  ' + url + '   (Ctrl+C 停止)');
+    const url = deployment?.origin ?? 'http://127.0.0.1:' + (typeof address === 'object' && address ? address.port : port) + '/';
+    console.log('见微 · ' + (deployment ? '公网自带密钥' : '本地模式') + '  ' + url + '   (Ctrl+C 停止)');
     if (process.argv.includes('--open') && process.platform === 'win32')
       import('node:child_process').then(({spawn}) =>
         spawn('rundll32.exe', ['url.dll,FileProtocolHandler', url], {windowsHide: true, stdio: 'ignore'}).unref());

@@ -1,3 +1,4 @@
+import {apiHeaders} from '../lib/access.ts';
 import {useEffect, useRef, useState} from 'react';
 import {useMarketLoad} from '../lib/useMarketLoad.ts';
 import {TopBar} from '../components/TopBar.tsx';
@@ -13,7 +14,7 @@ import {validDate} from '../shared/rotation.ts';
 
 async function request(path = '') {
   const response = await fetch('/api/radar' + path, {
-    method: 'POST', headers: {'X-Market-Action': 'sync'}, signal: AbortSignal.timeout(75000)
+    method: 'POST', headers: apiHeaders(), signal: AbortSignal.timeout(75000)
   });
   const result = await response.json();
   if (!response.ok) throw Error(result?.error || '同步失败，请稍后重试。');

@@ -6,12 +6,12 @@ import {execFile} from 'node:child_process';
 import type {BriefIndex, BriefView, CloseSnapshot, Report, CheckResult, Finding} from '../src/shared/brief.ts';
 import {spread, side} from '../src/shared/style-math.ts';
 import type {StyleData} from '../src/shared/style-data.ts';
-import {readModelKey} from './config.ts';
+import {readCliModel, readModelKey} from './config.ts';
 import {closeTime, type Store} from './close-store.ts';
 import {buildSnapshot, type ReadSource} from './brief-snapshot.ts';
+import {eventSnapshot} from './brief-events.ts';
 import {deepseek, messagesFor, parseFindings, promptVersion} from './brief-model.ts';
 
-const cli = 'workbuddy/deepseek-v4.1-flash[1m]';
 export class CheckUnavailable extends Error {}
 export interface BriefModel {
   models: string[];
@@ -20,6 +20,8 @@ export interface BriefModel {
 
 // Run the configured user CLI without project context, tools, persistent sessions or market keys.
 export async function claudeBrief(snapshot: CloseSnapshot): Promise<Finding[]> {
+  const cli = readCliModel();
+  if (!cli) throw Error('公网模式不允许调用本机模型。');
   const {system, user} = messagesFor(snapshot);
   const cwd = await mkdtemp(join(tmpdir(), 'jianwei-'));
   try {
@@ -45,9 +47,9 @@ export async function claudeBrief(snapshot: CloseSnapshot): Promise<Finding[]> {
 }
 
 function configuredModel(): BriefModel {
-  const key = readModelKey();
+  const key = readModelKey(), cli = readCliModel();
   return {
-    models: key ? ['deepseek-flash', 'deepseek-v4-pro', cli] : [cli],
+    models: [...(key ? ['deepseek-flash', 'deepseek-v4-pro'] : []), ...(cli ? [cli] : [])],
     run: (model, snapshot) => model === cli ? claudeBrief(snapshot) : deepseek(key, model, snapshot)
   };
 }
@@ -79,8 +81,9 @@ export function briefService(files: Store, read: ReadSource, ai = configuredMode
   }
   return {
     async index(): Promise<BriefIndex> {
-      const history = (await list<CloseSnapshot>('snap-')).map(({id, date, captured}) => ({id, date, captured}));
-      return {models: ai.models, history: history.sort((a, b) => b.captured - a.captured)};
+      const history = (await list<CloseSnapshot>('snap-')).map(({id, date, captured, events}) =>
+        ({id, date, captured, ...(events && {stock: events.code})}));
+      return {models: ai.models, history: history.sort((a, b) => b.date.localeCompare(a.date) || b.captured - a.captured)};
     },
     view: (p: URLSearchParams) => load(p.get('id')!),
     snapshot: () => once('snapshot', async () => {
@@ -88,6 +91,16 @@ export function briefService(files: Store, read: ReadSource, ai = configuredMode
       if (!await files.read('snap-' + snap.id)) await files.save('snap-' + snap.id, snap);
       return load(snap.id);
     }),
+    events(p: URLSearchParams) {
+      const id = p.get('id')!, code = p.get('code')!;
+      return once('events-' + id + '-' + code, async () => {
+        const {snapshot} = await load(id);
+        const base = snapshot.events ? (await load(snapshot.events.originalId)).snapshot : snapshot;
+        const next = await eventSnapshot(base, code, read);
+        if (!await files.read('snap-' + next.id)) await files.save('snap-' + next.id, next);
+        return load(next.id);
+      });
+    },
     generate(p: URLSearchParams) {
       const id = p.get('id')!, model = p.get('model')!;
       return once(id + '/' + model, async () => {

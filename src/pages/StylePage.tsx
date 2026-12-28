@@ -1,3 +1,4 @@
+import {apiHeaders} from '../lib/access.ts';
 import {useState} from 'react';
 import {TopBar} from '../components/TopBar.tsx';
 import {Modal} from '../components/Modal.tsx';
@@ -17,7 +18,7 @@ const leader = (pair: Pair, gap: number | null) => gap == null ? '数据不足'
 
 async function fetchStyles(): Promise<StyleData> {
   const response = await fetch('/api/styles', {
-    method: 'POST', headers: {'X-Market-Action': 'sync'}, signal: AbortSignal.timeout(40000)
+    method: 'POST', headers: apiHeaders(), signal: AbortSignal.timeout(40000)
   });
   const data = await response.json();
   if (!response.ok) throw Error(data?.error || '市场风格同步失败。');

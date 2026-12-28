@@ -10,3 +10,5 @@ export const config = {
 };
 
 export default createServer(undefined, {storeDir: '/tmp/.jianwei'});
+
+// 触发 Vercel 生产部署

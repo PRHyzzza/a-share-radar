@@ -7,6 +7,7 @@
 // syncing master, re-bundle and commit every nested copy by hand.
 // The archive store goes to /tmp because the deployment filesystem is
 // read-only; records there are best-effort and may not survive cold starts.
+// Redeploy trigger: pick up SESSION_SECRET for stateless visitor sessions.
 import type {IncomingMessage, ServerResponse} from 'node:http';
 import type {createServer} from './index.ts';
 

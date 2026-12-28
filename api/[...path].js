@@ -2506,7 +2506,8 @@ var config = {
 var server = createServer(void 0, { storeDir: "/tmp/.jianwei" });
 function handler(req, res) {
   const url = new URL(req.url ?? "/", "http://localhost");
-  url.searchParams.delete("path");
+  const keep = /* @__PURE__ */ new Set(["date", "kind", "codes", "id", "model", "again"]);
+  for (const key of [...url.searchParams.keys()]) if (!keep.has(key)) url.searchParams.delete(key);
   req.url = url.pathname + (url.searchParams.size ? "?" + url.searchParams.toString() : "");
   server.emit("request", req, res);
 }

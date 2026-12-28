@@ -16,7 +16,8 @@ export default function handler(req: IncomingMessage, res: ServerResponse) {
   // Vercel's catch-all route injects the matched segments as ?path=...;
   // the local server validates query params strictly, so strip it.
   const url = new URL(req.url ?? '/', 'http://localhost');
-  url.searchParams.delete('path');
+  const keep = new Set(['date', 'kind', 'codes', 'id', 'model', 'again']);
+  for (const key of [...url.searchParams.keys()]) if (!keep.has(key)) url.searchParams.delete(key);
   req.url = url.pathname + (url.searchParams.size ? '?' + url.searchParams.toString() : '');
   server.emit('request', req, res);
 }

@@ -1,4 +1,4 @@
-import {createHash, randomBytes} from 'node:crypto';
+import {createCipheriv, createDecipheriv, createHash, randomBytes} from 'node:crypto';
 import type {IncomingMessage, ServerResponse} from 'node:http';
 import {join} from 'node:path';
 import {defaultModel, type KeyChange, type PublicStatus} from '../src/shared/access.ts';
@@ -24,7 +24,7 @@ interface Keys {
 interface Session extends Keys {
   ticket: string;
   expires: number;
-  timer: NodeJS.Timeout;
+  timer?: NodeJS.Timeout;
 }
 
 export function publicModel(keys?: Keys): BriefModel {
@@ -80,6 +80,11 @@ function cookie(req: IncomingMessage, name: string) {
   return matches.length === 1 && /^[a-f0-9]{64}$/.test(value) ? value : '';
 }
 
+function rawCookie(req: IncomingMessage, name: string) {
+  const matches = (req.headers.cookie ?? '').split(';').map(s=>s.trim()).filter(s=>s.startsWith(name + '='));
+  return matches.length === 1 ? matches[0].slice(name.length+1) : '';
+}
+
 export interface Visitor {
   scope: string;
   files?: Store;
@@ -87,7 +92,9 @@ export interface Visitor {
 }
 
 // An opaque browser cookie owns the archive. A separate session cookie grants
-// temporary access to the in-memory keys. Neither token appears in JSON.
+// temporary access to the keys: in server memory by default, or AES-GCM
+// encrypted inside the cookie itself when SESSION_SECRET is configured, so
+// sessions survive multi-instance hosting. Neither token appears in JSON.
 export function publicAccess(config: PublicDeployment, root = join(import.meta.dirname,'..','.jianwei'),
   clock = Date.now) {
   const prefix = config.origin ? '__Host-jw-' : 'jw-preview-';
@@ -95,9 +102,37 @@ export function publicAccess(config: PublicDeployment, root = join(import.meta.d
   const sessions = new Map<string, Session>();
   const storeFor = (id: string) => localFiles(join(root,'public',id));
   const {bases} = config;
+  const sealKey = config.sessionSecret
+    ? createHash('sha256').update(config.sessionSecret).digest() : null;
+  function seal(session: Session, space: string) {
+    const iv = randomBytes(12);
+    const cipher = createCipheriv('aes-256-gcm', sealKey!, iv);
+    cipher.setAAD(Buffer.from(space));
+    const body = Buffer.concat([cipher.update(JSON.stringify({
+      marketKey: session.marketKey, aiKey: session.aiKey, base: session.base,
+      model: session.model, expires: session.expires}), 'utf8'), cipher.final()]);
+    return ['v1', iv, cipher.getAuthTag(), body]
+      .map(part => typeof part === 'string' ? part : part.toString('base64url')).join('.');
+  }
+  function unseal(value: string, space: string): Session | undefined {
+    try {
+      const [version, iv, tag, body] = value.split('.');
+      if (version !== 'v1' || !iv || !tag || !body) return;
+      const decipher = createDecipheriv('aes-256-gcm', sealKey!, Buffer.from(iv, 'base64url'));
+      decipher.setAAD(Buffer.from(space));
+      decipher.setAuthTag(Buffer.from(tag, 'base64url'));
+      const data = JSON.parse(Buffer.concat([
+        decipher.update(Buffer.from(body, 'base64url')), decipher.final()]).toString('utf8'));
+      if (typeof data?.expires !== 'number' || data.expires <= clock() ||
+          typeof data.marketKey !== 'string' || typeof data.aiKey !== 'string' ||
+          !bases.includes(data.base) || typeof data.model !== 'string' ||
+          (!data.marketKey && !data.aiKey)) return;
+      return {...data, ticket: ''};
+    } catch { return; }
+  }
   function forget(id: string) {
     const active = sessions.get(id);
-    if (active) clearTimeout(active.timer);
+    if (active?.timer) clearTimeout(active.timer);
     sessions.delete(id);
   }
   function describe({scope,session:s}: Visitor): PublicStatus {
@@ -108,6 +143,10 @@ export function publicAccess(config: PublicDeployment, root = join(import.meta.d
     const space = cookie(req, prefix+'space');
     if (!space) return {scope:''};
     const id = digest(space), files = storeFor(id);
+    // Stateless mode: the space cookie alone identifies the archive and the
+    // encrypted session cookie carries the keys; no instance-local state.
+    if (sealKey) return {scope:id.slice(0,24), files,
+      session: unseal(rawCookie(req, prefix+'session'), space)};
     if (await files.read('active') !== true) return {scope:''};
     const session = sessions.get(id);
     if (session && clock() >= session.expires) forget(id);
@@ -120,29 +159,31 @@ export function publicAccess(config: PublicDeployment, root = join(import.meta.d
     const id = digest(space);
     const files = visitor.files ?? storeFor(id);
     if (!patch) {
-      if (visitor.files) {
+      if (visitor.files && !sealKey) {
         await files.save('active', false);
         forget(id);
       }
       res.setHeader('Set-Cookie', ['space','session'].map(n=>prefix+n+'=; Max-Age=0'+attributes));
       return describe({scope:''});
     }
-    if (visitor.scope && (await files.read('active') !== true || (visitor.session && sessions.get(id) !== visitor.session) ||
+    if (!sealKey && visitor.scope && (await files.read('active') !== true || (visitor.session && sessions.get(id) !== visitor.session) ||
         (visitor.session && visitor.session.expires <= clock())))
       throw new AccessError('配置已变化或过期，请刷新后重试。',409);
     const keys = update(patch,bases,visitor.session);
-    if (!sessions.has(id) && sessions.size >= 256) throw new AccessError('当前连接较多，请稍后再试。',429);
-    if (!visitor.scope) await files.save('active',true);
+    if (!sealKey && !sessions.has(id) && sessions.size >= 256) throw new AccessError('当前连接较多，请稍后再试。',429);
+    if (!sealKey && !visitor.scope) await files.save('active',true);
     forget(id);
     const ticket = token();
     const keep = visitor.session && ((patch.aiKey === undefined && keys.aiKey) ||
       (patch.marketKey === undefined && keys.marketKey));
     const expires = keep ? visitor.session!.expires : clock()+lifetime;
     const session = keys.aiKey || keys.marketKey ? {...keys, ticket:digest(ticket),
-      expires, timer:setTimeout(()=>forget(id),expires-clock()).unref()} : undefined;
-    if (session) sessions.set(id,session);
+      expires, ...(sealKey ? {} : {timer:setTimeout(()=>forget(id),expires-clock()).unref()})} : undefined;
+    if (session && !sealKey) sessions.set(id,session);
+    const sealed = session && sealKey ? seal(session, space) : '';
+    if (sealed.length > 3800) throw new AccessError('密钥过长，无法保存在浏览器中，请检查后重试。',413);
     res.setHeader('Set-Cookie', [prefix+'space='+space+'; Max-Age=15552000'+attributes,
-      prefix+'session='+(session ? ticket : '; Max-Age=0')+attributes]);
+      prefix+'session='+(session ? (sealKey ? sealed + '; Max-Age=' + Math.max(0, Math.floor((expires-clock())/1000)) : ticket) : '; Max-Age=0')+attributes]);
     return describe({scope:id.slice(0,24),session});
   }
   return {identify,describe,change,close:()=>{for (const id of sessions.keys()) forget(id);}};

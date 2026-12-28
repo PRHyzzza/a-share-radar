@@ -2249,7 +2249,7 @@ import { join as join2, resolve } from "node:path";
 import { parseEnv } from "node:util";
 import http from "node:http";
 import https from "node:https";
-function deploymentFor(mode, origin, extra) {
+function deploymentFor(mode, origin, extra, sessionSecret = "") {
   if (mode === "local" && !origin && !extra) return;
   if (mode !== "public") throw Error("\u516C\u7F51\u914D\u7F6E\u9700\u6307\u5B9A DEPLOY_MODE=public\u3002");
   const valid = (raw, base) => {
@@ -2259,9 +2259,12 @@ function deploymentFor(mode, origin, extra) {
     return raw;
   };
   const urls = extra.split(",").map((s) => s.trim().replace(/\/+$/, "")).filter(Boolean);
+  if (sessionSecret && sessionSecret.length < 32)
+    throw Error("\u8BF7\u68C0\u67E5 SESSION_SECRET\uFF0C\u81F3\u5C11\u9700\u8981 32 \u4E2A\u5B57\u7B26\u3002");
   return {
     origin: origin ? valid(origin.replace(/\/+$/, ""), false) : void 0,
-    bases: [.../* @__PURE__ */ new Set([deepseekBase, openaiBase, ...urls.map((b) => valid(b, true))])]
+    bases: [.../* @__PURE__ */ new Set([deepseekBase, openaiBase, ...urls.map((b) => valid(b, true))])],
+    ...sessionSecret ? { sessionSecret } : {}
   };
 }
 function settings(dir) {
@@ -2289,7 +2292,7 @@ function readConfig(dir = projectRoot, env = process.env) {
   if (!Number.isInteger(port2) || port2 < 1 || port2 > 65535)
     throw Error("PORT \u9700\u8981\u662F 1 \u5230 65535 \u4E4B\u95F4\u7684\u6574\u6570\u3002");
   const option = (name) => env[name]?.trim() || file[name]?.trim() || "";
-  const deployment2 = deploymentFor(option("DEPLOY_MODE") || "local", option("PUBLIC_ORIGIN"), option("AI_API_BASES"));
+  const deployment2 = deploymentFor(option("DEPLOY_MODE") || "local", option("PUBLIC_ORIGIN"), option("AI_API_BASES"), option("SESSION_SECRET"));
   const fuyaoKey = deployment2 ? "" : option("FUYAO_API_KEY");
   const marketProxy2 = env.MARKET_PROXY?.trim() || file.MARKET_PROXY?.trim() || "";
   return deployment2 ? { port: port2, fuyaoKey, marketProxy: marketProxy2, deployment: deployment2 } : { port: port2, fuyaoKey, marketProxy: marketProxy2 };
@@ -3450,7 +3453,7 @@ var init_brief_service = __esm({
 });
 
 // server/public-access.ts
-import { createHash as createHash4, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash as createHash4, randomBytes } from "node:crypto";
 import { join as join4 } from "node:path";
 function publicModel(keys) {
   const name = keys?.aiKey ? keys.base + " \xB7 " + keys.model : "";
@@ -3501,15 +3504,50 @@ function cookie(req, name) {
   const value = matches[0]?.slice(name.length + 1) ?? "";
   return matches.length === 1 && /^[a-f0-9]{64}$/.test(value) ? value : "";
 }
+function rawCookie(req, name) {
+  const matches = (req.headers.cookie ?? "").split(";").map((s) => s.trim()).filter((s) => s.startsWith(name + "="));
+  return matches.length === 1 ? matches[0].slice(name.length + 1) : "";
+}
 function publicAccess(config2, root = join4(import.meta.dirname, "..", ".jianwei"), clock = Date.now) {
   const prefix = config2.origin ? "__Host-jw-" : "jw-preview-";
   const attributes = "; HttpOnly; SameSite=Strict; Path=/" + (config2.origin ? "; Secure" : "");
   const sessions = /* @__PURE__ */ new Map();
   const storeFor = (id) => localFiles(join4(root, "public", id));
   const { bases } = config2;
+  const sealKey = config2.sessionSecret ? createHash4("sha256").update(config2.sessionSecret).digest() : null;
+  function seal(session, space) {
+    const iv = randomBytes(12);
+    const cipher = createCipheriv("aes-256-gcm", sealKey, iv);
+    cipher.setAAD(Buffer.from(space));
+    const body = Buffer.concat([cipher.update(JSON.stringify({
+      marketKey: session.marketKey,
+      aiKey: session.aiKey,
+      base: session.base,
+      model: session.model,
+      expires: session.expires
+    }), "utf8"), cipher.final()]);
+    return ["v1", iv, cipher.getAuthTag(), body].map((part) => typeof part === "string" ? part : part.toString("base64url")).join(".");
+  }
+  function unseal(value, space) {
+    try {
+      const [version, iv, tag, body] = value.split(".");
+      if (version !== "v1" || !iv || !tag || !body) return;
+      const decipher = createDecipheriv("aes-256-gcm", sealKey, Buffer.from(iv, "base64url"));
+      decipher.setAAD(Buffer.from(space));
+      decipher.setAuthTag(Buffer.from(tag, "base64url"));
+      const data = JSON.parse(Buffer.concat([
+        decipher.update(Buffer.from(body, "base64url")),
+        decipher.final()
+      ]).toString("utf8"));
+      if (typeof data?.expires !== "number" || data.expires <= clock() || typeof data.marketKey !== "string" || typeof data.aiKey !== "string" || !bases.includes(data.base) || typeof data.model !== "string" || !data.marketKey && !data.aiKey) return;
+      return { ...data, ticket: "" };
+    } catch {
+      return;
+    }
+  }
   function forget(id) {
     const active = sessions.get(id);
-    if (active) clearTimeout(active.timer);
+    if (active?.timer) clearTimeout(active.timer);
     sessions.delete(id);
   }
   function describe({ scope, session: s }) {
@@ -3528,6 +3566,11 @@ function publicAccess(config2, root = join4(import.meta.dirname, "..", ".jianwei
     const space = cookie(req, prefix + "space");
     if (!space) return { scope: "" };
     const id = digest(space), files = storeFor(id);
+    if (sealKey) return {
+      scope: id.slice(0, 24),
+      files,
+      session: unseal(rawCookie(req, prefix + "session"), space)
+    };
     if (await files.read("active") !== true) return { scope: "" };
     const session = sessions.get(id);
     if (session && clock() >= session.expires) forget(id);
@@ -3540,18 +3583,18 @@ function publicAccess(config2, root = join4(import.meta.dirname, "..", ".jianwei
     const id = digest(space);
     const files = visitor.files ?? storeFor(id);
     if (!patch) {
-      if (visitor.files) {
+      if (visitor.files && !sealKey) {
         await files.save("active", false);
         forget(id);
       }
       res.setHeader("Set-Cookie", ["space", "session"].map((n) => prefix + n + "=; Max-Age=0" + attributes));
       return describe({ scope: "" });
     }
-    if (visitor.scope && (await files.read("active") !== true || visitor.session && sessions.get(id) !== visitor.session || visitor.session && visitor.session.expires <= clock()))
+    if (!sealKey && visitor.scope && (await files.read("active") !== true || visitor.session && sessions.get(id) !== visitor.session || visitor.session && visitor.session.expires <= clock()))
       throw new AccessError("\u914D\u7F6E\u5DF2\u53D8\u5316\u6216\u8FC7\u671F\uFF0C\u8BF7\u5237\u65B0\u540E\u91CD\u8BD5\u3002", 409);
     const keys = update(patch, bases, visitor.session);
-    if (!sessions.has(id) && sessions.size >= 256) throw new AccessError("\u5F53\u524D\u8FDE\u63A5\u8F83\u591A\uFF0C\u8BF7\u7A0D\u540E\u518D\u8BD5\u3002", 429);
-    if (!visitor.scope) await files.save("active", true);
+    if (!sealKey && !sessions.has(id) && sessions.size >= 256) throw new AccessError("\u5F53\u524D\u8FDE\u63A5\u8F83\u591A\uFF0C\u8BF7\u7A0D\u540E\u518D\u8BD5\u3002", 429);
+    if (!sealKey && !visitor.scope) await files.save("active", true);
     forget(id);
     const ticket = token();
     const keep = visitor.session && (patch.aiKey === void 0 && keys.aiKey || patch.marketKey === void 0 && keys.marketKey);
@@ -3560,12 +3603,14 @@ function publicAccess(config2, root = join4(import.meta.dirname, "..", ".jianwei
       ...keys,
       ticket: digest(ticket),
       expires,
-      timer: setTimeout(() => forget(id), expires - clock()).unref()
+      ...sealKey ? {} : { timer: setTimeout(() => forget(id), expires - clock()).unref() }
     } : void 0;
-    if (session) sessions.set(id, session);
+    if (session && !sealKey) sessions.set(id, session);
+    const sealed = session && sealKey ? seal(session, space) : "";
+    if (sealed.length > 3800) throw new AccessError("\u5BC6\u94A5\u8FC7\u957F\uFF0C\u65E0\u6CD5\u4FDD\u5B58\u5728\u6D4F\u89C8\u5668\u4E2D\uFF0C\u8BF7\u68C0\u67E5\u540E\u91CD\u8BD5\u3002", 413);
     res.setHeader("Set-Cookie", [
       prefix + "space=" + space + "; Max-Age=15552000" + attributes,
-      prefix + "session=" + (session ? ticket : "; Max-Age=0") + attributes
+      prefix + "session=" + (session ? sealKey ? sealed + "; Max-Age=" + Math.max(0, Math.floor((expires - clock()) / 1e3)) : ticket : "; Max-Age=0") + attributes
     ]);
     return describe({ scope: id.slice(0, 24), session });
   }

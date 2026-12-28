@@ -15,11 +15,14 @@ export interface ServerConfig {
 export interface PublicDeployment {
   origin?: string;
   bases: string[];
+  // When set, visitor keys travel in an AES-GCM encrypted cookie instead of
+  // server memory, so multi-instance hosting (e.g. Vercel) keeps sessions.
+  sessionSecret?: string;
 }
 
 // Only the operator can extend the destination list. Never use a URL supplied
 // by a visitor to make an upstream request.
-function deploymentFor(mode: string, origin: string, extra: string): PublicDeployment | undefined {
+function deploymentFor(mode: string, origin: string, extra: string, sessionSecret = ''): PublicDeployment | undefined {
   if (mode === 'local' && !origin && !extra) return;
   if (mode !== 'public') throw Error('公网配置需指定 DEPLOY_MODE=public。');
   const valid = (raw: string, base: boolean) => {
@@ -31,8 +34,11 @@ function deploymentFor(mode: string, origin: string, extra: string): PublicDeplo
     return raw;
   };
   const urls = extra.split(',').map(s => s.trim().replace(/\/+$/, '')).filter(Boolean);
+  if (sessionSecret && sessionSecret.length < 32)
+    throw Error('请检查 SESSION_SECRET，至少需要 32 个字符。');
   return {origin: origin ? valid(origin.replace(/\/+$/, ''), false) : undefined,
-    bases: [...new Set([deepseekBase, openaiBase, ...urls.map(b => valid(b, true))])]};
+    bases: [...new Set([deepseekBase, openaiBase, ...urls.map(b => valid(b, true))])],
+    ...(sessionSecret ? {sessionSecret} : {})};
 }
 
 const projectRoot = resolve(import.meta.dirname, '..');
@@ -66,7 +72,7 @@ export function readConfig(dir: string = projectRoot, env: NodeJS.ProcessEnv = p
   if (!Number.isInteger(port) || port < 1 || port > 65535)
     throw Error('PORT 需要是 1 到 65535 之间的整数。');
   const option = (name: string) => env[name]?.trim() || file[name]?.trim() || '';
-  const deployment = deploymentFor(option('DEPLOY_MODE') || 'local', option('PUBLIC_ORIGIN'), option('AI_API_BASES'));
+  const deployment = deploymentFor(option('DEPLOY_MODE') || 'local', option('PUBLIC_ORIGIN'), option('AI_API_BASES'), option('SESSION_SECRET'));
   const fuyaoKey = deployment ? '' : option('FUYAO_API_KEY');
   const marketProxy = env.MARKET_PROXY?.trim() || file.MARKET_PROXY?.trim() || '';
   return deployment ? {port, fuyaoKey, marketProxy, deployment} : {port, fuyaoKey, marketProxy};

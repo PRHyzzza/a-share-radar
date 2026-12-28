@@ -732,10 +732,13 @@ async function industryDetail(key, code, tape, get) {
   const mid = Math.floor(total / 2);
   const amount = members.every((m) => m.turnover !== null) ? members.reduce((sum, m) => sum + m.turnover, 0) : 0;
   return {
+    code,
     date: market.date,
     timestamp: market.timestamp,
-    verified: market.calendarVerified !== false,
+    verified: market.calendarVerified === true,
     members,
+    earliestTimestamp: market.earliestTimestamp,
+    latestTimestamp: market.latestTimestamp,
     total,
     up: changes.filter((v) => v > 0).length,
     median: total ? (changes[mid] + changes[Math.floor((total - 1) / 2)]) / 2 : null,
@@ -1322,10 +1325,10 @@ function parseGroup(data, requested) {
   }
   return result;
 }
-function peakOf(codes, byCode) {
+function peakOf(codes, byCode2) {
   let peak = null;
   for (const code of codes) {
-    const value = byCode.get(code)?.continue_day_cnt;
+    const value = byCode2.get(code)?.continue_day_cnt;
     if (typeof value === "number" && Number.isSafeInteger(value) && value > 0 && (peak === null || value > peak))
       peak = value;
   }
@@ -1623,6 +1626,13 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 var closeTime = (date) => Date.parse(date + "T15:00:00+08:00");
+var atClose = (ms, date, now) => Number.isSafeInteger(ms) && ms >= closeTime(date) && ms <= now && shDate(ms) === date;
+function closedRadar(data, date, now) {
+  return data?.date === date && data.dailyDate === date && data.ready?.length === 3 && data.ready.every((ms) => atClose(ms, date, now));
+}
+function closedMembers(data, date, code, now) {
+  return data?.verified === true && data.date === date && (!data.code || data.code === code) && [data.earliestTimestamp ?? data.timestamp, data.timestamp, data.latestTimestamp ?? data.timestamp].every((ms) => atClose(ms, date, now));
+}
 async function readyTime(stamps) {
   const latest = Math.max(...stamps.filter((n) => Number.isSafeInteger(n)));
   const wait = latest - Date.now();
@@ -1667,9 +1677,17 @@ function localFiles(root = join(import.meta.dirname, "..", ".jianwei")) {
 }
 function archive(files) {
   return {
+    async board(date, row, now) {
+      now ??= await readyTime([row.timestamp]);
+      if (row.date !== date || !Number.isSafeInteger(row.timestamp) || row.timestamp < closeTime(date) || row.timestamp > now)
+        throw Error("\u5386\u53F2\u6DA8\u505C\u7EDF\u8BA1\u65E5\u671F\u6216\u6536\u76D8\u65F6\u70B9\u4E0D\u7B26\u3002");
+      if (date < shDate(now)) await files.save("board-" + date, row).catch(() => {
+      });
+      return row;
+    },
     async radar(data, now) {
       const cutoff = now ?? await readyTime(data.ready ?? []);
-      if (data.date === shDate(cutoff) && data.dailyDate === data.date && data.ready?.length === 3 && data.ready.every((ms) => ms >= closeTime(data.date) && ms <= cutoff))
+      if (closedRadar(data, shDate(cutoff), cutoff))
         await files.save("radar-" + data.date, data).catch(() => data.warnings.push("\u4E3B\u7EBF\u5F52\u6863\u5931\u8D25\u3002"));
       return data;
     },
@@ -1699,8 +1717,8 @@ function archive(files) {
       return { ...data, temperatures };
     },
     async members(code, data, now) {
-      now ??= await readyTime([data.timestamp]);
-      if (data.verified && data.timestamp >= closeTime(data.date) && shDate(data.timestamp) === data.date && data.timestamp <= now && shDate(now) === data.date)
+      now ??= await readyTime([data.timestamp, data.latestTimestamp]);
+      if (closedMembers(data, shDate(now), code, now))
         await files.save("members-" + data.date + "-" + code, data).catch(() => {
         });
       return data;
@@ -1881,27 +1899,513 @@ function aggregateFeedback(payload) {
   };
 }
 
+// src/shared/brief-cycle.ts
+var cycleRiskNames = { R4: "\u9AD8\u4F4D\u9000\u6F6E", R5: "\u5E02\u573A\u5E7F\u5EA6\u6076\u5316" };
+var BENCHMARK = "000300.SH";
+var RECENT_DAYS = 3;
+var cycleDays = 30;
+var EPS2 = 1e-9;
+var INDEX_SURGE = 1;
+var INDEX_UP = 0.5;
+var INDEX_FREEZE = -1;
+var STABILIZE_MIN = -0.5;
+var STABILIZE_MAX = 0.5;
+var RECENT_STRONG = 1.5;
+var RECENT_WEAK = -1;
+var SEALED_FREEZE = 30;
+var SEALED_START = 40;
+var SEALED_MID = 50;
+var SEALED_HIGH = 80;
+var SEALED_DROP = 15;
+var SEALED_IMPROVE = 5;
+var RATE_FREEZE = 0.7;
+var RATE_START = 0.65;
+var RATE_MID = 0.75;
+var RATE_HIGH = 0.85;
+var RATE_DROP = 0.1;
+var RATE_IMPROVE = 0.03;
+var HIGH_RETREAT_FROM = 5;
+var HIGH_RETREAT_DROP = 2;
+var BREADTH_DROP = 0.15;
+var BREADTH_HALF = 0.5;
+var atLeast = (value, threshold) => value >= threshold - EPS2;
+var atMost = (value, threshold) => value <= threshold + EPS2;
+var validCount = (value) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+var validRate = (value) => typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1;
+var clean4 = (value) => Math.abs(value) < EPS2 ? 0 : value;
+function displayChange(value) {
+  const n = clean4(value);
+  return n !== 0 && Math.abs(n) < 5e-3 ? n.toPrecision(2) : n.toFixed(2);
+}
+var fmt = (value) => String(Number(displayChange(value)));
+var signedNum = (value) => {
+  const n = clean4(value);
+  return `${n > 0 ? "+" : ""}${fmt(n)}`;
+};
+var signedPct = (value) => signedNum(value) + "%";
+var ratePct = (rate2) => `${fmt(rate2 * 100)}%`;
+function recentChange(styles, t) {
+  for (let k = t - RECENT_DAYS + 1; k <= t; k++)
+    if (gain(styles, BENCHMARK, k, 1) === null) return null;
+  return gain(styles, BENCHMARK, t, RECENT_DAYS);
+}
+var EMPTY_BOARD = { sealed: null, sealRate: null, highest: null, note: null };
+function readBoard(boards2, date) {
+  const board = boards2.get(date);
+  if (!board) return EMPTY_BOARD;
+  if (board.date !== date) {
+    return { ...EMPTY_BOARD, note: `\u6DA8\u505C\u7EDF\u8BA1\u65E5\u671F ${board.date} \u4E0E\u4EA4\u6613\u65E5 ${date} \u4E0D\u7B26` };
+  }
+  return {
+    sealed: validCount(board.sealed) ? board.sealed : null,
+    sealRate: validRate(board.sealRate) ? board.sealRate : null,
+    highest: validCount(board.highest) ? board.highest : null,
+    note: null
+  };
+}
+function readMarket(markets, date) {
+  const market = markets.get(date);
+  if (!market) return { breadth: null, note: null };
+  if (market.date !== date) {
+    return { breadth: null, note: `\u5168\u5E02\u573A\u5FEB\u7167\u65E5\u671F ${market.date} \u4E0E\u4EA4\u6613\u65E5 ${date} \u4E0D\u7B26` };
+  }
+  if (market.calendarVerified !== true) {
+    return { breadth: null, note: `\u4EA4\u6613\u65E5\u5386\u672A\u6838\u5B9E\uFF0C\u672A\u91C7\u7528 ${date} \u5E02\u573A\u5E7F\u5EA6` };
+  }
+  const total = market.total, up = market.up;
+  if (!validCount(total) || total === 0 || !validCount(up) || up > total) {
+    return { breadth: null, note: null };
+  }
+  return { breadth: clean4(up / total), note: null };
+}
+function conflictFor(s) {
+  const { change, recent, sealed, sealRate, sealedChange, sealRateChange, breadth: breadth2 } = s;
+  const parts = [];
+  if (change !== null && breadth2 !== null && (change > 0 && breadth2 < BREADTH_HALF || change < 0 && breadth2 > BREADTH_HALF)) {
+    parts.push(`\u5E7F\u5EA6\u4E0E\u6307\u6570\u65B9\u5411\u51B2\u7A81\uFF0C\u6CAA\u6DF1300\u5F53\u65E5 ${signedPct(change)}\uFF0C\u4E0A\u6DA8\u5BB6\u6570\u5360\u6BD4 ${ratePct(breadth2)}`);
+  }
+  if (change !== null && change > 0 && sealRate !== null && sealRate < RATE_START - EPS2) {
+    parts.push(`\u6307\u6570\u4E0A\u6DA8\u4F46\u5C01\u677F\u7387\u4EC5 ${ratePct(sealRate)}\uFF08\u4F4E\u4E8E ${ratePct(RATE_START)}\uFF09`);
+  }
+  if (change !== null && change < 0 && sealed !== null && sealed >= SEALED_HIGH) {
+    parts.push(`\u6307\u6570\u4E0B\u8DCC\u4F46\u5C01\u677F ${sealed} \u5BB6\u4ECD\u4E0D\u4F4E\u4E8E ${SEALED_HIGH} \u5BB6`);
+  }
+  if (change !== null && change > 0 && sealedChange !== null && sealedChange < 0) {
+    parts.push(`\u6307\u6570\u4E0A\u6DA8\u4F46\u5C01\u677F\u5BB6\u6570\u8F83\u524D\u4E00\u4EA4\u6613\u65E5\u51CF\u5C11 ${fmt(Math.abs(sealedChange))} \u5BB6`);
+  }
+  if (change !== null && change < 0 && sealedChange !== null && sealedChange > 0) {
+    parts.push(`\u6307\u6570\u4E0B\u8DCC\u4F46\u5C01\u677F\u5BB6\u6570\u8F83\u524D\u4E00\u4EA4\u6613\u65E5\u589E\u52A0 ${fmt(sealedChange)} \u5BB6`);
+  }
+  if (change !== null && change > 0 && sealRateChange !== null && sealRateChange < -EPS2) {
+    parts.push(`\u6307\u6570\u4E0A\u6DA8\u4F46\u5C01\u677F\u7387\u8F83\u524D\u4E00\u4EA4\u6613\u65E5\u4E0B\u964D ${fmt(Math.abs(sealRateChange) * 100)} \u4E2A\u767E\u5206\u70B9`);
+  }
+  if (change !== null && change < 0 && sealRateChange !== null && sealRateChange > EPS2) {
+    parts.push(`\u6307\u6570\u4E0B\u8DCC\u4F46\u5C01\u677F\u7387\u8F83\u524D\u4E00\u4EA4\u6613\u65E5\u4E0A\u5347 ${fmt(sealRateChange * 100)} \u4E2A\u767E\u5206\u70B9`);
+  }
+  if (change !== null && recent !== null && (atLeast(change, INDEX_UP) && atMost(recent, RECENT_WEAK) || atMost(change, -INDEX_UP) && atLeast(recent, RECENT_STRONG))) {
+    parts.push(`\u6CAA\u6DF1300\u5F53\u65E5 ${signedPct(change)} \u4E0E\u8FD13\u65E5\u7D2F\u8BA1 ${signedPct(recent)} \u65B9\u5411\u76F8\u53CD`);
+  }
+  return parts.length ? parts.join("\u3002") : null;
+}
+function classify(m) {
+  const { change, recent, sealed, sealRate, sealedChange, sealRateChange } = m;
+  if (atLeast(change, INDEX_SURGE) && sealed >= SEALED_HIGH && atLeast(sealRate, RATE_HIGH)) {
+    return { phase: "\u9AD8\u6F6E", basis: `\u6CAA\u6DF1300\u5F53\u65E5 ${signedPct(change)} \u2265 ${signedPct(INDEX_SURGE)}\uFF0C\u5C01\u677F ${sealed} \u5BB6 \u2265 ${SEALED_HIGH} \u5BB6\uFF0C\u5C01\u677F\u7387 ${ratePct(sealRate)} \u2265 ${ratePct(RATE_HIGH)}\uFF0C\u547D\u4E2D\u9AD8\u6F6E\u9608\u503C` };
+  }
+  const sealedFall = sealedChange !== null && atMost(sealedChange, -SEALED_DROP);
+  const rateFall = sealRateChange !== null && atMost(sealRateChange, -RATE_DROP);
+  if (change < 0 && (sealedFall || rateFall)) {
+    const drops = [];
+    if (sealedFall) drops.push(`\u5C01\u677F\u5BB6\u6570\u8F83\u524D\u4E00\u4EA4\u6613\u65E5 ${signedNum(sealedChange)} \u5BB6\uFF08\u2264 -${SEALED_DROP} \u5BB6\uFF09`);
+    if (rateFall) drops.push(`\u5C01\u677F\u7387\u8F83\u524D\u4E00\u4EA4\u6613\u65E5 ${signedNum(sealRateChange * 100)} \u4E2A\u767E\u5206\u70B9\uFF08\u2264 -${fmt(RATE_DROP * 100)} \u4E2A\u767E\u5206\u70B9\uFF09`);
+    return { phase: "\u9000\u6F6E", basis: `\u6CAA\u6DF1300\u5F53\u65E5 ${signedPct(change)} \u6536\u8DCC\uFF0C${drops.join("\u3001")}\uFF0C\u547D\u4E2D\u9000\u6F6E\u9608\u503C` };
+  }
+  if (atMost(change, INDEX_FREEZE) && sealed <= SEALED_FREEZE && atMost(sealRate, RATE_FREEZE)) {
+    return { phase: "\u51B0\u70B9", basis: `\u6CAA\u6DF1300\u5F53\u65E5 ${signedPct(change)} \u2264 ${signedPct(INDEX_FREEZE)}\uFF0C\u5C01\u677F ${sealed} \u5BB6 \u2264 ${SEALED_FREEZE} \u5BB6\uFF0C\u5C01\u677F\u7387 ${ratePct(sealRate)} \u2264 ${ratePct(RATE_FREEZE)}\uFF0C\u547D\u4E2D\u51B0\u70B9\u9608\u503C` };
+  }
+  if (atMost(change, 0) && sealed >= SEALED_MID && atLeast(sealRate, RATE_MID)) {
+    return { phase: "\u5206\u6B67", basis: `\u6CAA\u6DF1300\u5F53\u65E5 ${signedPct(change)} \u2264 0%\uFF0C\u5C01\u677F ${sealed} \u5BB6 \u2265 ${SEALED_MID} \u5BB6\uFF0C\u5C01\u677F\u7387 ${ratePct(sealRate)} \u2265 ${ratePct(RATE_MID)}\uFF0C\u6307\u6570\u672A\u6DA8\u800C\u6DA8\u505C\u7ED3\u6784\u4ECD\u5F3A\uFF0C\u547D\u4E2D\u5206\u6B67\u9608\u503C` };
+  }
+  const mainUp = atLeast(change, INDEX_UP) || recent !== null && atLeast(recent, RECENT_STRONG) && change > 0;
+  if (sealed >= SEALED_MID && atLeast(sealRate, RATE_MID) && mainUp) {
+    const why = atLeast(change, INDEX_UP) ? `\u6CAA\u6DF1300\u5F53\u65E5 ${signedPct(change)} \u2265 ${signedPct(INDEX_UP)}` : `\u8FD13\u65E5\u7D2F\u8BA1 ${signedPct(recent)} \u2265 ${signedPct(RECENT_STRONG)} \u4E14\u5F53\u65E5\u4E0A\u6DA8 ${signedPct(change)}`;
+    return { phase: "\u4E3B\u5347", basis: `\u5C01\u677F ${sealed} \u5BB6 \u2265 ${SEALED_MID} \u5BB6\uFF0C\u5C01\u677F\u7387 ${ratePct(sealRate)} \u2265 ${ratePct(RATE_MID)}\uFF0C${why}\uFF0C\u547D\u4E2D\u4E3B\u5347\u9608\u503C` };
+  }
+  const sealedUp = sealedChange !== null && atLeast(sealedChange, SEALED_IMPROVE);
+  const rateUp = sealRateChange !== null && atLeast(sealRateChange, RATE_IMPROVE);
+  if (change > 0 && sealed >= SEALED_START && atLeast(sealRate, RATE_START) && (sealedUp || rateUp)) {
+    const ups = [];
+    if (sealedUp) ups.push(`\u5C01\u677F\u5BB6\u6570\u8F83\u524D\u4E00\u4EA4\u6613\u65E5 ${signedNum(sealedChange)} \u5BB6\uFF08\u2265 +${SEALED_IMPROVE} \u5BB6\uFF09`);
+    if (rateUp) ups.push(`\u5C01\u677F\u7387\u8F83\u524D\u4E00\u4EA4\u6613\u65E5 ${signedNum(sealRateChange * 100)} \u4E2A\u767E\u5206\u70B9\uFF08\u2265 +${fmt(RATE_IMPROVE * 100)} \u4E2A\u767E\u5206\u70B9\uFF09`);
+    return { phase: "\u542F\u52A8", basis: `\u6CAA\u6DF1300\u5F53\u65E5 ${signedPct(change)} \u6536\u6DA8\uFF0C\u5C01\u677F ${sealed} \u5BB6 \u2265 ${SEALED_START} \u5BB6\uFF0C\u5C01\u677F\u7387 ${ratePct(sealRate)} \u2265 ${ratePct(RATE_START)}\uFF0C${ups.join("\u3001")}\uFF0C\u8F83\u524D\u4E00\u4EA4\u6613\u65E5\u6539\u5584\uFF0C\u547D\u4E2D\u542F\u52A8\u9608\u503C` };
+  }
+  if (recent !== null && atMost(recent, RECENT_WEAK) && atLeast(change, STABILIZE_MIN) && atMost(change, STABILIZE_MAX) && sealed >= SEALED_START && atLeast(sealRate, RATE_START)) {
+    return { phase: "\u4FEE\u590D", basis: `\u8FD13\u65E5\u7D2F\u8BA1 ${signedPct(recent)} \u2264 ${signedPct(RECENT_WEAK)}\uFF0C\u6CAA\u6DF1300\u5F53\u65E5 ${signedPct(change)} \u5904\u4E8E ${signedPct(STABILIZE_MIN)} \u81F3 ${signedPct(STABILIZE_MAX)} \u533A\u95F4\uFF0C\u5C01\u677F ${sealed} \u5BB6 \u2265 ${SEALED_START} \u5BB6\u3001\u5C01\u677F\u7387 ${ratePct(sealRate)} \u2265 ${ratePct(RATE_START)} \u4F46\u5C1A\u672A\u786E\u8BA4\u542F\u52A8\uFF0C\u547D\u4E2D\u4FEE\u590D\u9608\u503C` };
+  }
+  return null;
+}
+function cycleTimeline(styles, boards2, markets) {
+  const { dates } = styles;
+  const all = [];
+  for (let i = Math.max(0, dates.length - cycleDays); i < dates.length; i++) {
+    const date = dates[i];
+    const change = gain(styles, BENCHMARK, i, 1);
+    const recent = recentChange(styles, i);
+    const board = readBoard(boards2, date);
+    const market = readMarket(markets, date);
+    const prevDate = i > 0 ? dates[i - 1] : null;
+    const prevBoard = prevDate === null ? EMPTY_BOARD : readBoard(boards2, prevDate);
+    const prevBreadth = prevDate === null ? null : readMarket(markets, prevDate).breadth;
+    const sealed = board.sealed, sealRate = board.sealRate, highest = board.highest;
+    const breadth2 = market.breadth;
+    const sealedChange = prevDate !== null && sealed !== null && prevBoard.sealed !== null ? clean4(sealed - prevBoard.sealed) : null;
+    const sealRateChange = prevDate !== null && sealRate !== null && prevBoard.sealRate !== null ? clean4(sealRate - prevBoard.sealRate) : null;
+    const missing = [];
+    if (change === null) missing.push("\u6CAA\u6DF1300\u5F53\u65E5\u6DA8\u8DCC");
+    if (recent === null) missing.push("\u6CAA\u6DF1300\u8FD13\u65E5\u6DA8\u8DCC");
+    if (sealed === null) missing.push("\u5C01\u677F\u5BB6\u6570");
+    if (sealRate === null) missing.push("\u5C01\u677F\u7387");
+    if (highest === null) missing.push("\u6700\u9AD8\u8FDE\u677F");
+    if (breadth2 === null) missing.push("\u5E02\u573A\u5E7F\u5EA6");
+    let phase = null;
+    let basis;
+    if (change === null || sealed === null || sealRate === null) {
+      basis = "\u5F53\u65E5\u6307\u6570\u6216\u6DA8\u505C\u7EDF\u8BA1\u4E0D\u5B8C\u6574\uFF0C\u6682\u4E0D\u5224\u5B9A\u9636\u6BB5";
+    } else {
+      const verdict = classify({ change, recent, sealed, sealRate, sealedChange, sealRateChange });
+      phase = verdict?.phase ?? null;
+      basis = verdict ? verdict.basis : "\u73B0\u6709\u6570\u636E\u672A\u5339\u914D\u9636\u6BB5\u89C4\u5219";
+      if (prevDate && (sealedChange === null || sealRateChange === null))
+        basis += "\u3002\u524D\u4E00\u4EA4\u6613\u65E5\u6DA8\u505C\u7EDF\u8BA1\u4E0D\u5B8C\u6574\uFF0C\u4EC5\u4F7F\u7528\u53EF\u6838\u5B9E\u7684\u6761\u4EF6";
+    }
+    const reason = [board.note, market.note, basis].filter(Boolean).join("\u3002") + "\u3002";
+    const counter = conflictFor({ change, recent, sealed, sealRate, sealedChange, sealRateChange, breadth: breadth2 });
+    const risks = [];
+    if (prevDate !== null) {
+      if (prevBoard.highest !== null && highest !== null && prevBoard.highest >= HIGH_RETREAT_FROM && prevBoard.highest - highest >= HIGH_RETREAT_DROP) {
+        risks.push({ id: "R4", detail: `\u6700\u9AD8\u8FDE\u677F\u7531 ${prevBoard.highest} \u677F\u964D\u81F3 ${highest} \u677F\uFF0C\u4E0B\u964D ${prevBoard.highest - highest} \u677F` });
+      }
+      if (prevBreadth !== null && breadth2 !== null && atLeast(prevBreadth - breadth2, BREADTH_DROP)) {
+        risks.push({
+          id: "R5",
+          detail: `\u4E0A\u6DA8\u5BB6\u6570\u5360\u6BD4\u7531 ${ratePct(prevBreadth)} \u964D\u81F3 ${ratePct(breadth2)}\uFF0C\u4E0B\u964D ${fmt((prevBreadth - breadth2) * 100)} \u4E2A\u767E\u5206\u70B9`
+        });
+      }
+    }
+    all.push({ date, phase, reason, counter, missing, change, recent, sealed, sealRate, highest, breadth: breadth2, risks });
+  }
+  return all;
+}
+
+// src/shared/theme-clusters.ts
+var BROAD_TAGS = [
+  "\u878D\u8D44\u878D\u5238",
+  "\u6CAA\u80A1\u901A",
+  "\u6DF1\u80A1\u901A",
+  "\u6CAA\u6DF1\u80A1\u901A",
+  "\u9646\u80A1\u901A",
+  "\u6807\u666E",
+  "MSCI",
+  "\u5BCC\u65F6\u7F57\u7D20",
+  "\u5BCC\u65F6A50",
+  "\u6CAA\u6DF1300",
+  "\u4E0A\u8BC150",
+  "\u4E2D\u8BC1500",
+  "\u6DF1\u6210500",
+  "\u521B\u4E1A\u677F\u7EFC"
+];
+function broadConcept(name) {
+  const upper = name.trim().toUpperCase();
+  return BROAD_TAGS.some((tag) => upper.includes(tag.toUpperCase()));
+}
+function uniq(values) {
+  return [...new Set(values)].sort();
+}
+function related(a, b) {
+  const [small, large] = a.size <= b.size ? [a, b] : [b, a];
+  let shared = 0;
+  for (const code of small) if (large.has(code)) shared++;
+  return shared >= 2 && shared * 5 >= (a.size + b.size - shared) * 3;
+}
+function byCode(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+function themeClusters(rows) {
+  const broad = [];
+  const items = [];
+  for (const row of rows) {
+    if (row.kind !== "cn_concept") continue;
+    if (broadConcept(row.name)) {
+      broad.push(row);
+      continue;
+    }
+    const up = uniq(row.up), broken = uniq(row.broken);
+    items.push({ row: { ...row, up, broken }, up: new Set(up) });
+  }
+  items.sort((a, b) => b.up.size - a.up.size || byCode(a.row.code, b.row.code));
+  const clusters = [];
+  for (const item of items) {
+    let group = item.up.size >= 2 ? clusters.find((g) => g.every((m) => related(item.up, m.up))) : void 0;
+    if (!group) {
+      group = [];
+      clusters.push(group);
+    }
+    group.push(item);
+  }
+  const groups2 = clusters.map((group) => {
+    const up = uniq(group.flatMap((m) => m.row.up));
+    const upSet = new Set(up);
+    const broken = uniq(group.flatMap((m) => m.row.broken)).filter((code) => !upSet.has(code));
+    return { anchor: group[0].row, concepts: group.map((m) => m.row), up, broken };
+  });
+  groups2.sort((a, b) => b.up.length - a.up.length || byCode(a.anchor.code, b.anchor.code));
+  broad.sort((a, b) => byCode(a.code, b.code));
+  return { groups: groups2, broad };
+}
+
+// src/shared/theme-life.ts
+function stockIndex(data) {
+  return Object.fromEntries([
+    ...data.up.map((s) => [s.thscode, { name: s.name, level: s.continue_day_cnt }]),
+    ...data.broken.map((s) => [s.thscode, { name: s.name, level: null }])
+  ]);
+}
+function themeSample(radar2, code, prices, members) {
+  const row = radar2.rows.find((r) => r.kind === "cn_concept" && r.code === code);
+  if (!row) return null;
+  const date = radar2.date, up = new Set(row.up), broken = new Set(row.broken);
+  const stocks = radar2.up.filter((s) => up.has(s.thscode));
+  if (stocks.length !== up.size || stocks.some((s) => !Number.isSafeInteger(s.continue_day_cnt) || s.continue_day_cnt < 1) || radar2.broken.filter((s) => broken.has(s.thscode)).length !== broken.size || stocks.some((s) => broken.has(s.thscode))) return null;
+  const t = prices?.dates.indexOf(date) ?? -1;
+  const breadth2 = members?.verified && (!members.code || members.code === code) && members.date === date && members.total > 0 && members.total <= members.members.length && members.up >= 0 && members.up <= members.total ? { up: members.up, valid: members.total, total: members.members.length } : null;
+  return {
+    date,
+    incomplete: radar2.unmatched.cn_concept > 0,
+    up: up.size,
+    broken: broken.size,
+    first: stocks.filter((s) => s.continue_day_cnt === 1).length,
+    peak: stocks.length ? Math.max(...stocks.map((s) => s.continue_day_cnt)) : null,
+    sealRate: up.size + broken.size ? up.size / (up.size + broken.size) : null,
+    excess: prices?.calendarVerified ? spread(prices, code, baseCode, t, 5) : null,
+    amount: prices?.calendarVerified ? amountChange(prices.turnovers?.[code], t) : null,
+    breadth: breadth2
+  };
+}
+function usableBreadth(b) {
+  return b && b.valid >= 5 && b.valid * 3 >= b.total * 2 ? b.up / b.valid : null;
+}
+function assessTheme(s, prev) {
+  const { up, first, sealRate, excess, amount } = s;
+  const breadth2 = usableBreadth(s.breadth);
+  const counter = [];
+  const result = (stage, reason) => ({ ...s, stage, reason, counter });
+  if (!prev || prev.date >= s.date) return result(null, "\u7F3A\u5C11\u76F8\u90BB\u524D\u4E00\u4EA4\u6613\u65E5\u7684\u540C\u6982\u5FF5\u8BB0\u5F55\uFF0C\u65E0\u6CD5\u5224\u65AD\u6F14\u53D8\u3002");
+  if (s.incomplete || prev.incomplete) return result(null, "\u76F8\u90BB\u4E24\u65E5\u4E2D\u6709\u4E2A\u80A1\u7F3A\u5C11\u6982\u5FF5\u5F52\u5C5E\uFF0C\u4EC5\u5C55\u793A\u5DF2\u5339\u914D\u6837\u672C\u3002");
+  if (sealRate === null) return result(null, "\u7F3A\u5C11\u89E6\u677F\u6837\u672C\u3002");
+  const delta = up - prev.up;
+  const priceStrong = excess != null && amount != null && excess > 0 && amount > 0;
+  const priceWeak = excess != null && amount != null && excess < 0 && amount < 0;
+  const broad = breadth2 != null && breadth2 >= 0.5;
+  const narrow = breadth2 != null && breadth2 < 0.5;
+  const support = priceStrong || broad;
+  const weak = priceWeak || narrow;
+  if (delta > 0 && narrow) counter.push("\u6DA8\u505C\u589E\u52A0\uFF0C\u4F46\u4E0A\u6DA8\u6210\u5206\u4E0D\u8DB3\u4E00\u534A");
+  if (delta < 0 && broad) counter.push("\u6DA8\u505C\u51CF\u5C11\uFF0C\u4F46\u81F3\u5C11\u4E00\u534A\u6210\u5206\u4E0A\u6DA8");
+  if (delta < 0 && priceStrong) counter.push("\u6DA8\u505C\u51CF\u5C11\uFF0C\u4F46\u4E94\u65E5\u8D85\u989D\u548C\u6210\u4EA4\u989D\u53D8\u5316\u4ECD\u4E3A\u6B63");
+  if (delta > 0 && priceWeak) counter.push("\u6DA8\u505C\u589E\u52A0\uFF0C\u4F46\u4E94\u65E5\u8D85\u989D\u548C\u6210\u4EA4\u989D\u53D8\u5316\u5747\u4E3A\u8D1F");
+  const move = "\u6DA8\u505C " + prev.up + " \u2192 " + up + " \u5BB6";
+  const confirmation = priceStrong ? "\u4E94\u65E5\u8D85\u989D\u548C\u6210\u4EA4\u989D\u53D8\u5316\u5747\u4E3A\u6B63" : "\u81F3\u5C11\u4E00\u534A\u6709\u6548\u6210\u5206\u4E0A\u6DA8";
+  const ladderFell = up === 0 || prev.peak != null && s.peak != null && s.peak < prev.peak;
+  if (prev.up >= 2 && delta < 0 && (up * 2 <= prev.up || delta <= -2) && ladderFell && (weak || sealRate < 0.5))
+    return result("\u8870\u9000", move + "\uFF0C\u8FDE\u677F\u9AD8\u5EA6\u56DE\u843D\u6216\u5DF2\u65E0\u5C01\u677F\uFF0C" + (sealRate < 0.5 ? "\u5C01\u677F\u7387\u4F4E\u4E8E\u4E00\u534A\u3002" : narrow ? "\u4E0A\u6DA8\u6210\u5206\u4E0D\u8DB3\u4E00\u534A\u3002" : "\u4E94\u65E5\u8D85\u989D\u548C\u6210\u4EA4\u989D\u53D8\u5316\u5747\u4E3A\u8D1F\u3002"));
+  if (up >= 2 && delta > 0 && first > 0 && sealRate >= 0.6 && support && !weak) {
+    if (prev.up <= 1) return result("\u542F\u52A8", move + "\uFF0C\u51FA\u73B0\u9996\u677F\u4E14\u5C01\u677F\u7387\u81F3\u5C11\u516D\u6210\uFF0C" + confirmation + "\u3002");
+    if (up > first) return result("\u6269\u6563", move + "\uFF0C\u9996\u677F\u4E0E\u8FDE\u677F\u5E76\u5B58\u4E14\u5C01\u677F\u7387\u81F3\u5C11\u516D\u6210\uFF0C" + confirmation + "\u3002");
+  }
+  if (Math.max(prev.up, up) >= 2 && (counter.length || s.broken > 0 && sealRate < 0.6 || support && weak || delta < 0 && !ladderFell))
+    return result("\u5206\u6B67", move + "\uFF0C" + (s.broken > 0 && sealRate < 0.6 ? "\u5C01\u677F\u7387\u4E0D\u8DB3\u516D\u6210\u3002" : delta < 0 && !ladderFell ? "\u6700\u9AD8\u677F\u4ECD\u5728\u7EF4\u6301\u3002" : "\u6DA8\u505C\u7ED3\u6784\u3001\u91CF\u4EF7\u6216\u6210\u5206\u8868\u73B0\u65B9\u5411\u4E0D\u4E00\u3002"));
+  return result(null, move + "\uFF0C" + (!support && !weak ? "\u7F3A\u5C11\u65B9\u5411\u660E\u786E\u7684\u91CF\u4EF7\u6216\u6210\u5206\u4FE1\u53F7\u3002" : "\u5C1A\u672A\u5339\u914D\u9636\u6BB5\u6761\u4EF6\u3002"));
+}
+function relatedIndustries(group, data, rotation) {
+  const codes = /* @__PURE__ */ new Set([...group.up, ...group.broken]);
+  return data.rows.filter((r) => r.kind === "industry").map((r) => ({
+    code: r.code,
+    name: r.name,
+    shared: [.../* @__PURE__ */ new Set([...r.up, ...r.broken])].filter((c) => codes.has(c)).length
+  })).filter((r) => r.shared).sort((a, b) => b.shared - a.shared || a.code.localeCompare(b.code)).slice(0, 3).map((r) => {
+    const row = rotation?.date === data.date ? rotation.rows.find((item) => item.code === r.code) : void 0;
+    return { ...r, rotation: row ? {
+      from: groups[row.prev.q],
+      to: groups[row.q],
+      streak: row.streak,
+      excess: row.y,
+      amount: row.amountChange
+    } : null };
+  });
+}
+
+// server/brief-themes.ts
+function candidates(groups2, previous) {
+  const picks = groups2.filter((g) => g.up.length).slice(0, 4);
+  const merged = groups2.find((g) => g.concepts.length > 1 && !picks.includes(g));
+  if (merged) picks.push(merged);
+  const prior = new Map(previous?.rows.filter((r) => r.kind === "cn_concept").map((r) => [r.code, r.up.length]));
+  let drop = 0, cooling;
+  for (const group of groups2) {
+    const count2 = prior.get(group.anchor.code);
+    if (count2 == null || count2 < 2 || picks.includes(group)) continue;
+    if (count2 - group.anchor.up.length > drop) {
+      drop = count2 - group.anchor.up.length;
+      cooling = group;
+    }
+  }
+  if (cooling) picks.push(cooling);
+  return picks;
+}
+async function reviewThemes(radar2, calendar, rotation, read, clock, warnings) {
+  const { groups: groups2, broad } = themeClusters(radar2.rows);
+  const end = calendar.indexOf(radar2.date) + 1;
+  if (!end) throw Error("\u6536\u76D8\u96F7\u8FBE\u65E5\u671F\u4E0D\u5728\u7814\u5224\u4EA4\u6613\u65E5\u5386\u5185\u3002");
+  const dates = calendar.slice(Math.max(0, end - 6), end);
+  const history2 = await Promise.all(dates.map(async (date) => {
+    if (date === radar2.date) return radar2;
+    const saved = await read("saved/radar", { date });
+    return closedRadar(saved, date, clock()) ? saved : null;
+  }));
+  const picks = candidates(groups2, history2.at(-2));
+  const codes = picks.map((g) => g.anchor.code).sort();
+  const data = codes.length ? await read("close/themes", { codes: codes.join(",") }) : null;
+  const axis = calendar.slice(Math.max(0, end - 15), end);
+  const prices = data?.calendarVerified && data.expectedDate === radar2.date && axis.every((date, i) => data.dates.at(i - axis.length) === date) ? data : null;
+  const tracks = [];
+  const memberDeadline = clock() + 25e3;
+  for (const group of picks) {
+    const code = group.anchor.code;
+    const samples = [];
+    for (const [i, day] of history2.entries()) {
+      if (!day) {
+        samples.push(null);
+        continue;
+      }
+      const date = dates[i];
+      let members = await read("saved/members", { code, date });
+      if (date === radar2.date && date === shDate(clock()) && !closedMembers(members, date, code, clock()) && clock() < memberDeadline)
+        members = await read("industry/detail", { code });
+      samples.push(themeSample(day, code, prices, closedMembers(members, date, code, clock()) ? members : null));
+    }
+    const days = samples.map((s, i) => s ? assessTheme(s, samples[i - 1] ?? null) : null).slice(-5);
+    tracks.push({ group, days, industries: relatedIndustries(group, radar2, rotation) });
+  }
+  if (tracks.length) {
+    if (!history2.at(-2)) warnings.push("\u7F3A\u5C11\u524D\u4E00\u4EA4\u6613\u65E5\u6536\u76D8\u96F7\u8FBE\uFF0C\u4FDD\u7559\u540D\u5355\u4E0E\u6307\u6807\uFF0C\u6682\u4E0D\u5224\u65AD\u9898\u6750\u9636\u6BB5\u3002");
+    if (tracks.some((t) => t.days.at(-1)?.excess == null || t.days.at(-1)?.amount == null))
+      warnings.push("\u90E8\u5206\u6838\u5FC3\u6982\u5FF5\u7684\u8D85\u989D\u6216\u6210\u4EA4\u989D\u53D8\u5316\u7F3A\u5931\u3002");
+    if (tracks.some((t) => usableBreadth(t.days.at(-1)?.breadth ?? null) === null))
+      warnings.push("\u90E8\u5206\u6982\u5FF5\u7F3A\u6536\u76D8\u6210\u5206\u5B58\u6863\u6216\u8986\u76D6\u4E0D\u8DB3\uFF0C\u672A\u7528\u8FD9\u4E9B\u5E7F\u5EA6\u5224\u65AD\u9636\u6BB5\u3002");
+  }
+  const listed = new Set(picks.flatMap((g) => [...g.up, ...g.broken]));
+  const stocks = Object.fromEntries(Object.entries(stockIndex(radar2)).filter(([code]) => listed.has(code)).sort(([a], [b]) => a.localeCompare(b)));
+  return {
+    dates: dates.slice(-5),
+    groupCount: groups2.length,
+    tracks,
+    stocks,
+    broad: broad.map(({ name, code, kind }) => ({ name, code, kind }))
+  };
+}
+var number = (n, unit) => n == null ? "\u7F3A\u6570\u636E" : n.toFixed(2) + unit;
+function themeEvidence(review) {
+  return review.tracks.map(({ group, days, industries }, i) => {
+    const s = days.at(-1), industry = industries[0], r = industry?.rotation;
+    const leaders = group.up.map((c) => review.stocks[c]).filter((s2) => s2?.level != null).sort((a, b) => b.level - a.level).slice(0, 2).map((s2) => s2.name + " " + s2.level + " \u677F");
+    const detail = [
+      group.concepts.length + " \u4E2A\u6982\u5FF5\uFF0C\u7EC4\u5185\u53BB\u91CD\u6DA8\u505C " + group.up.length + " \u5BB6\u3001\u70B8\u677F " + group.broken.length + " \u5BB6",
+      leaders.length ? "\u7EC4\u5185\u4E3E\u4F8B " + leaders.join("\u3001") : null,
+      s ? "\u6838\u5FC3\u6982\u5FF5\u9996\u677F " + s.first + " \u5BB6\u3001\u8FDE\u677F " + (s.up - s.first) + " \u5BB6\uFF0C\u6700\u9AD8 " + (s.peak ?? "\u2014") + " \u677F" : null,
+      s && "\u4E94\u65E5\u8D85\u989D " + number(s.excess, " \u4E2A\u767E\u5206\u70B9") + "\uFF0C\u6210\u4EA4\u989D\u73AF\u6BD4 " + number(s.amount, "%"),
+      s?.breadth ? "\u6210\u5206\u4E0A\u6DA8 " + s.breadth.up + "/" + s.breadth.valid + "\uFF0C\u5171 " + s.breadth.total + " \u53EA" + (usableBreadth(s.breadth) == null ? "\uFF08\u8986\u76D6\u4E0D\u8DB3\uFF09" : "") : "\u7F3A\u6210\u5206\u5E7F\u5EA6",
+      s?.reason,
+      s?.counter.join("\u3002"),
+      industry && "\u5173\u8054\u884C\u4E1A " + industry.name + (r ? " \u5BF9\u6BD4\u4E94\u65E5\u524D " + r.from + " \u2192 " + r.to : "\uFF0C\u7F3A\u8F6E\u52A8\u6570\u636E")
+    ].filter(Boolean).join(" \xB7 ");
+    return {
+      id: "T" + (i + 1),
+      area: "themes",
+      label: group.anchor.name,
+      value: "\u6838\u5FC3\u6982\u5FF5 \xB7 " + (s?.stage ?? "\u6682\u65E0\u6CD5\u5224\u65AD"),
+      detail,
+      source: "\u6309\u65E5\u96F7\u8FBE\u3001\u6982\u5FF5\u65E5\u7EBF\u4E0E\u6210\u5206\u5B58\u6863 \xB7 " + review.dates.at(-1)
+    };
+  });
+}
+
+// server/brief-history.ts
+function closedBoard(row, date, now) {
+  return row?.date === date && Number.isSafeInteger(row.timestamp) && row.timestamp >= closeTime(date) && row.timestamp <= now ? row : null;
+}
+function closedMarket(row, date, now) {
+  if (row?.date !== date || !row.calendarVerified) return null;
+  const stamps = [row.earliestTimestamp ?? row.timestamp, row.timestamp, row.latestTimestamp ?? row.timestamp];
+  return stamps.every((ms) => Number.isSafeInteger(ms) && ms >= closeTime(date) && ms <= now && shDate(ms) === date) ? row : null;
+}
+async function loadCycle(styles, board, market, read, stopped, warnings, clock) {
+  const boards2 = /* @__PURE__ */ new Map(), markets = /* @__PURE__ */ new Map();
+  if (board) boards2.set(board.date, board);
+  if (market) markets.set(market.date, market);
+  const dates = styles.dates.slice(-cycleDays - 1, -1).reverse();
+  const deadline = clock() + 45e3;
+  for (const date of dates) {
+    const saved = await read("saved/breadth", { date }).catch(() => null);
+    const m = closedMarket(saved?.market, date, clock());
+    if (m) markets.set(date, m);
+    const b = closedBoard(saved?.board, date, clock()) ?? closedBoard(await read("saved/board", { date }).catch(() => null), date, clock());
+    if (b) boards2.set(date, b);
+  }
+  if (!stopped) {
+    for (const date of dates) {
+      if (boards2.has(date)) continue;
+      if (clock() >= deadline) break;
+      try {
+        const row = await read("close/board", { date });
+        if (clock === Date.now) await readyTime([row?.timestamp]);
+        const b = closedBoard(row, date, clock());
+        if (b) boards2.set(date, b);
+      } catch (error) {
+        const code = error.fuyaoCode;
+        if (code === 3002) continue;
+        warnings.push(code === 4001 || code === 2001 ? "\u5386\u53F2\u7EDF\u8BA1\u6388\u6743\u6216\u989D\u5EA6\u53D7\u9650\uFF0C\u5DF2\u505C\u6B62\u8865\u53D6\u3002" : "\u5386\u53F2\u7EDF\u8BA1\u83B7\u53D6\u5931\u8D25\uFF0C\u5DF2\u505C\u6B62\u8865\u53D6\u3002");
+        break;
+      }
+    }
+  }
+  const missing = dates.filter((d) => !boards2.has(d));
+  if (missing.length) warnings.push("\u5468\u671F\u6BD4\u8F83\u7F3A\u5C11 " + missing.length + " \u65E5\u5386\u53F2\u6DA8\u505C\u7EDF\u8BA1\uFF0C\u53EF\u91CD\u65B0\u540C\u6B65\u8865\u53D6\u3002");
+  return cycleTimeline(styles, boards2, markets);
+}
+
 // server/brief-snapshot.ts
 var fixed = (n, unit) => n == null ? "\u7F3A\u6570\u636E" : n.toFixed(2) + unit;
 var rate = (n) => fixed(n === null ? null : 100 * n, "%");
 var time = (n) => new Date(n + 288e5).toISOString().slice(0, 19).replace("T", " ");
-var rules = "close-v1";
+var rules = "close-v3";
 async function buildSnapshot(read, clock = Date.now) {
+  const session = shDate(windowAt(clock()).end);
   const styles = await read("styles");
   const t = styles.dates.length - 1, date = styles.dates[t];
-  if (!date || !validDate(date) || date > shDate(windowAt(clock()).end))
+  if (!date || !validDate(date) || date > session)
     throw Error("\u6700\u8FD1\u4EA4\u6613\u65E5\u5C1A\u672A\u6536\u76D8\u6216\u65E5\u671F\u65E0\u6548\u3002");
   const evidence = [], watches = [], warnings = [];
-  function add(id2, area, label, value, detail, source) {
-    evidence.push({ id: id2, area, label, value, detail, source });
+  const styleGaps = [];
+  function add(id2, area, label, value, detail, source, triggered) {
+    evidence.push({ id: id2, area, label, value, detail, source, triggered });
   }
   let stopped = false;
   async function optional(name, params) {
-    if (stopped) return null;
+    if (stopped && !name.startsWith("saved/")) return null;
     try {
       return await read(name, params);
     } catch (e) {
-      if ([2001, 4001].includes(e.fuyaoCode ?? 0)) {
+      if (!stopped && [2001, 4001].includes(e.fuyaoCode ?? 0)) {
         stopped = true;
         warnings.push("\u884C\u60C5\u6388\u6743\u6216\u989D\u5EA6\u53D7\u9650\uFF0C\u5DF2\u505C\u6B62\u540E\u7EED\u540C\u6B65\u3002");
       }
@@ -1912,25 +2416,33 @@ async function buildSnapshot(read, clock = Date.now) {
   for (const [i, pair] of stylePairs.entries()) {
     const { a, b: b2, left, right, name } = pair;
     const gaps = [5, 20].map((n) => spread(styles, a, b2, t, n));
+    styleGaps.push({ short: gaps[0], medium: gaps[1] });
     const dir = side(gaps[0]), mid = side(gaps[1]), id2 = "S" + (i + 1);
     if (gaps.includes(null)) warnings.push(name + "\u90E8\u5206\u7A97\u53E3\u7F3A\u4EF7\uFF0C\u672A\u8865\u503C\u3002");
     if (gaps.every((g) => g === null)) continue;
     const leader = dir === null ? "\u7F3A\u4EF7" : dir === 0 ? "\u6301\u5E73" : (dir > 0 ? left : right) + "\u5360\u4F18";
-    const sample = (code) => styleNames[code] + " " + fixed(gain(styles, code, t, 5), "%");
-    add(id2, "style", name, "\u8FD1 5 \u65E5" + leader, "5 \u65E5\u6DA8\u5E45 \xB7 " + sample(a) + " / " + sample(b2) + " \xB7 \u524D\u8005\u51CF\u540E\u8005 \xB7 5 \u65E5 " + fixed(gaps[0], " \u4E2A\u767E\u5206\u70B9") + " \xB7 20 \u65E5 " + fixed(gaps[1], " \u4E2A\u767E\u5206\u70B9") + (dir ? " \xB7 5 \u65E5\u7A97\u53E3\u8FDE\u7EED\u5360\u4F18 " + runLength(styles, a, b2, t, 5) + " \u65E5" : ""), "\u98CE\u683C\u6307\u6570\u65E5\u7EBF");
+    const leadGain = dir ? gain(styles, dir > 0 ? a : b2, t, 5) : null;
+    const basis = leadGain == null ? "" : leadGain > 0 ? "\uFF08\u4E0A\u6DA8\u9886\u5148\uFF09" : leadGain < 0 ? "\uFF08\u8DCC\u5E45\u8F83\u5C0F\uFF09" : "\uFF08\u6301\u5E73\u9886\u5148\uFF09";
+    const sample = (code) => {
+      const value = gain(styles, code, t, 5);
+      return styleNames[code] + " " + (value == null ? "\u7F3A\u6570\u636E" : displayChange(value) + "%");
+    };
+    add(id2, "style", name, "\u8FD1 5 \u65E5" + leader + basis, "5 \u65E5\u6DA8\u5E45 \xB7 " + sample(a) + " / " + sample(b2) + " \xB7 \u524D\u8005\u51CF\u540E\u8005 \xB7 5 \u65E5 " + fixed(gaps[0], " \u4E2A\u767E\u5206\u70B9") + " \xB7 20 \u65E5 " + fixed(gaps[1], " \u4E2A\u767E\u5206\u70B9") + (dir ? " \xB7 5 \u65E5\u7A97\u53E3\u8FDE\u7EED\u5360\u4F18 " + runLength(styles, a, b2, t, 5) + " \u65E5" : ""), "\u98CE\u683C\u6307\u6570\u65E5\u7EBF");
     if (dir) watches.push({ a, b: b2, sign: dir, evidence: id2, label: name + " \xB7 " + leader });
     if (dir && mid && mid !== dir)
-      add("D" + i, "risk", name, "\u77ED\u4E2D\u671F\u5206\u6B67", "5 \u65E5\u548C 20 \u65E5\u6536\u76CA\u5DEE\u65B9\u5411\u76F8\u53CD\uFF0C\u77ED\u671F\u9886\u5148\u5C1A\u672A\u5F97\u5230\u4E2D\u671F\u786E\u8BA4\u3002", "\u98CE\u683C\u6307\u6570\u65E5\u7EBF \xB7 " + id2);
+      add("D" + i, "risk", name, "\u77ED\u4E2D\u671F\u5206\u6B67", "\u8FD1 5 \u65E5" + leader + "\uFF0C\u8FD1 20 \u65E5" + (mid > 0 ? left : right) + "\u5360\u4F18\u3002\u77ED\u671F\u9886\u5148\u5C1A\u672A\u5F97\u5230\u4E2D\u671F\u786E\u8BA4\u3002", "\u98CE\u683C\u6307\u6570\u65E5\u7EBF \xB7 " + id2);
   }
   if (!evidence.length) throw Error("\u6700\u8FD1\u6536\u76D8\u65E5\u98CE\u683C\u65E5\u7EBF\u7F3A\u5931\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002");
   const today = date === shDate(clock());
   const mood = today ? await optional("sentiment") : await optional("saved/breadth", { date });
-  const b = mood?.board ?? await optional("close/board", { date }), m = mood?.market;
+  const cached = !today && !mood?.board ? await optional("saved/board", { date }) : null;
+  const b = mood?.board ?? closedBoard(cached, date, clock()) ?? await optional("close/board", { date });
+  const m = mood?.market;
   if (clock === Date.now) await readyTime([b?.timestamp, m?.timestamp]);
-  const board = b?.date === date && closed(b.timestamp) ? b : null;
-  const market = m?.date === date && m.calendarVerified && closed(m.timestamp) && closed(m.earliestTimestamp ?? m.timestamp) && closed(m.latestTimestamp ?? m.timestamp) ? m : null;
+  const board = closedBoard(b, date, clock());
+  const market = closedMarket(m, date, clock());
   if (board) {
-    add("M1", "market", "\u6DA8\u505C\u7ED3\u6784", board.sealed + " \u5BB6\u5C01\u677F", "\u70B8\u677F " + board.opened + " \u5BB6 \xB7 \u5C01\u677F\u7387 " + rate(board.sealRate) + " \xB7 \u4E8C\u677F\u6863\u664B\u7EA7\u7387 " + rate(board.levels[1]?.rate ?? null) + " \xB7 \u6700\u9AD8\u8FDE\u677F " + (board.highest ?? "\u672A\u77E5"), "\u6DA8\u505C\u7EDF\u8BA1 \xB7 " + time(board.timestamp));
+    add("M1", "market", "\u6DA8\u505C\u7ED3\u6784", board.sealed + " \u5BB6\u5C01\u677F", "\u70B8\u677F " + board.opened + " \u5BB6 \xB7 \u5C01\u677F\u7387 " + rate(board.sealRate) + " \xB7 \u4E8C\u677F\u6863\u664B\u7EA7\u7387 " + rate(board.levels[1]?.rate ?? null) + " \xB7 \u6700\u9AD8\u8FDE\u677F " + (board.highest ?? "\u672A\u77E5"), "\u6DA8\u505C\u7EDF\u8BA1 \xB7 \u4EA4\u6613\u65E5 " + date + " \xB7 \u5C31\u7EEA " + time(board.timestamp));
   } else warnings.push("\u5F53\u65E5\u6536\u76D8\u6DA8\u505C\u7EDF\u8BA1\u7F3A\u5931\u6216\u65F6\u70B9\u4E0D\u7B26\u3002");
   if (market) {
     const score = temperatureScore(board, market), coverage = market.turnoverCoverage;
@@ -1957,12 +2469,13 @@ async function buildSnapshot(read, clock = Date.now) {
     }
     if (!evidence.some((e) => e.id === "M3")) warnings.push("\u6628\u65E5\u6DA8\u505C\u53CD\u9988\u7F3A\u5931\u6216\u4EA4\u6613\u65E5\u4E0D\u5339\u914D\u3002");
   } else warnings.push(today ? "\u6536\u76D8\u5E7F\u5EA6\u6216\u4EA4\u6613\u65E5\u672A\u6838\u5B9E\uFF0C\u6682\u505C\u6E29\u5EA6\u548C\u6628\u65E5\u53CD\u9988\u3002" : "\u672C\u673A\u65E0\u53EF\u7528\u6536\u76D8\u5E7F\u5EA6\u5B58\u6863\uFF0C\u6682\u505C\u6E29\u5EA6\u548C\u6628\u65E5\u53CD\u9988\u3002");
-  const radar2 = today ? await optional("radar") : await optional("saved/radar", { date });
-  if (radar2?.date === date && radar2.dailyDate === date && radar2.ready?.length === 3 && radar2.ready.every(closed)) {
+  const rawRadar = today ? await optional("radar") : await optional("saved/radar", { date });
+  const radar2 = closedRadar(rawRadar, date, clock()) ? rawRadar : null;
+  if (radar2) {
     if (board && (board.sealed !== radar2.up.length || board.opened !== radar2.broken.length))
       warnings.push("\u7EDF\u8BA1\u4E0E\u4E2A\u80A1\u6C60\u5BB6\u6570\u4E0D\u540C\uFF0C\u4E3B\u7EBF\u6309\u4E2A\u80A1\u6C60\u8BA1\u7B97\u3002");
     if (radar2.unmatched.cn_concept || radar2.unmatched.industry) warnings.push("\u90E8\u5206\u80A1\u7968\u7F3A\u5C11\u677F\u5757\u5F52\u5C5E\u3002");
-    const groups2 = radar2.rows.filter((r) => r.up.length && !/融资融券|沪股通|深股通|沪深股通|标普道琼斯|MSCI|富时罗素/.test(r.name)).sort((a, b2) => b2.up.length - a.up.length || a.code.localeCompare(b2.code));
+    const groups2 = radar2.rows.filter((r) => r.up.length && (r.kind === "industry" || !broadConcept(r.name))).sort((a, b2) => b2.up.length - a.up.length || a.code.localeCompare(b2.code));
     const stocks = new Map(radar2.up.map((s) => [s.thscode, s]));
     for (const kind of ["industry", "cn_concept"]) {
       groups2.filter((r) => r.kind === kind).slice(0, 2).forEach((r, i) => {
@@ -1972,7 +2485,7 @@ async function buildSnapshot(read, clock = Date.now) {
           "themes",
           r.name,
           "\u6DA8\u505C " + r.up.length + " \u5BB6",
-          "\u8F83\u524D\u65E5 " + (r.delta == null ? "\u672A\u77E5" : r.delta + " \u5BB6") + " \xB7 \u70B8\u677F " + r.broken.length + " \u5BB6 \xB7 \u6C60\u5185\u5C01\u677F\u7387 " + rate(r.sealRate) + (leaders.length ? " \xB7 \u6309\u677F\u6570\u4E3E\u4F8B " + leaders.join("\u3001") : ""),
+          "\u6309\u672C\u6B21\u5F52\u5C5E\u8F83\u524D\u65E5 " + (r.delta == null ? "\u672A\u77E5" : r.delta + " \u5BB6") + " \xB7 \u70B8\u677F " + r.broken.length + " \u5BB6 \xB7 \u6C60\u5185\u5C01\u677F\u7387 " + rate(r.sealRate) + (leaders.length ? " \xB7 \u6309\u677F\u6570\u4E3E\u4F8B " + leaders.join("\u3001") : ""),
           (kind === "industry" ? "\u884C\u4E1A" : "\u6982\u5FF5") + "\u4E2A\u80A1\u6C60 \xB7 " + time(Math.max(...radar2.ready))
         );
       });
@@ -1982,14 +2495,16 @@ async function buildSnapshot(read, clock = Date.now) {
       "risk",
       "\u677F\u5757\u5F52\u5C5E",
       "\u70ED\u5EA6\u53EF\u80FD\u91CD\u53E0",
-      "\u6309\u67E5\u8BE2\u65F6\u5F52\u5C5E\u7EDF\u8BA1\uFF0C\u4E24\u7C7B\u5404\u53D6\u6DA8\u505C\u5BB6\u6570\u524D\u4E24\u540D\uFF0C\u5254\u9664\u90E8\u5206\u5BBD\u6CDB\u6807\u7B7E\u3002\u4E00\u80A1\u53EF\u5F52\u5165\u591A\u4E2A\u6982\u5FF5\uFF0C\u4E0D\u80FD\u76F8\u52A0\u3002",
+      "\u539F\u59CB\u884C\u4E1A\u548C\u6982\u5FF5\u5404\u53D6\u524D\u4E24\u540D\uFF0C\u6982\u5FF5\u5254\u9664\u5BBD\u6CDB\u6807\u7B7E\u3002\u9898\u6750\u53EA\u5728\u7EC4\u5185\u53BB\u91CD\uFF0C\u4E0D\u53EF\u8DE8\u7EC4\u7D2F\u52A0\u3002\u9636\u6BB5\u6309\u540C\u4E00\u6838\u5FC3\u6982\u5FF5\u9010\u65E5\u6BD4\u8F83\u3002",
       "\u4E3B\u7EBF\u96F7\u8FBE"
     );
     else warnings.push("\u6CA1\u6709\u53EF\u7528\u7684\u4E3B\u7EBF\u5019\u9009\u3002");
   } else warnings.push(today ? "\u4E3B\u7EBF\u6570\u636E\u7F3A\u5931\u6216\u975E\u5F53\u65E5\u6536\u76D8\u6570\u636E\u3002" : "\u672C\u673A\u65E0\u5F53\u65E5\u4E3B\u7EBF\u5B58\u6863\uFF0C\u4E0D\u5957\u7528\u5F53\u524D\u677F\u5757\u5F52\u5C5E\u3002");
+  let rotation;
   const data = await optional("industry");
   if (data?.calendarVerified && data.expectedDate === date && data.dates.at(-1) === date && data.dates.length >= 41) {
     const snap = snapshot(data, baseCode, data.dates.length - 1, 5);
+    rotation = snap;
     const leading = snap.rows.filter((r) => r.q === 0).sort((a, b2) => b2.y - a.y);
     const incoming = leading.filter((r) => r.prev.q !== 0), lost = snap.rows.filter((r) => r.prev.q === 0 && r.q !== 0);
     const names2 = (rows) => rows.slice(0, 3).map((r) => r.name).join("\u3001");
@@ -2011,26 +2526,73 @@ async function buildSnapshot(read, clock = Date.now) {
       "\u9886\u5148\u7EC4\u5185\u8D85\u989D\u6700\u9AD8 \xB7 \u8FD1 5 \u65E5\u6210\u4EA4\u989D\u73AF\u6BD4 " + fixed(first.amountChange, "%") + " \xB7 " + (first.volumeSignal ?? "\u65E0\u53EF\u7528\u91CF\u4EF7\u4FE1\u53F7"),
       "\u884C\u4E1A\u6307\u6570\u65E5\u7EBF \xB7 \u6CAA\u6DF1300"
     );
-    const divergence = snap.rows.filter((r) => r.volumeSignal === "\u91CF\u4EF7\u80CC\u79BB");
-    if (divergence.length) add("R2", "risk", "\u91CF\u4EF7\u80CC\u79BB", divergence.length + " \u4E2A\u884C\u4E1A", names2(divergence), "\u884C\u4E1A\u6307\u6570\u65E5\u7EBF");
+    const valid = snap.rows.filter((r) => {
+      const price = data.prices[r.code].at(-2);
+      return r.amountRatio != null && price != null && Number.isFinite(price) && price > 0;
+    });
+    const divergence = valid.filter((r) => r.volumeSignal === "\u91CF\u4EF7\u80CC\u79BB");
+    const example = (row) => {
+      const prices = data.prices[row.code];
+      const direction = prices.at(-1) > prices.at(-2) ? "\u7F29\u91CF\u4E0A\u6DA8" : "\u653E\u91CF\u4E0B\u8DCC";
+      return row.name + "\uFF08" + direction + "\uFF0C\u989D\u6BD4 " + row.amountRatio.toFixed(2) + "\uFF09";
+    };
+    if (valid.length) add(
+      "R2",
+      "risk",
+      "\u91CF\u4EF7\u80CC\u79BB",
+      divergence.length + " / " + valid.length + " \u4E2A\u884C\u4E1A",
+      divergence.length ? "\u6309\u6837\u672C\u4E3E\u4F8B \xB7 " + divergence.slice(0, 3).map(example).join("\u3001") : "\u6837\u672C\u5185\u672A\u51FA\u73B0\u653E\u91CF\u4E0B\u8DCC\u6216\u7F29\u91CF\u4E0A\u6DA8",
+      "\u884C\u4E1A\u6307\u6570\u65E5\u7EBF \xB7 \u6B64\u524D 20 \u65E5\u5747\u989D",
+      divergence.length > 0
+    );
+    if (valid.length < snap.rows.length) warnings.push("\u91CF\u4EF7\u80CC\u79BB\u68C0\u67E5\u6392\u9664\u7F3A\u4EF7\u6216\u989D\u6BD4\u4E0D\u53EF\u7528\u7684\u884C\u4E1A " + (snap.rows.length - valid.length) + " \u4E2A\u3002");
   }
   if (!evidence.some((e) => e.area === "rotation")) warnings.push("\u884C\u4E1A\u65E5\u7EBF\u672A\u5C31\u7EEA\u6216\u4EA4\u6613\u65E5\u672A\u6838\u5B9E\u3002");
+  const themes = radar2 ? await reviewThemes(radar2, styles.dates, rotation, optional, clock, warnings) : void 0;
+  if (themes) evidence.push(...themeEvidence(themes));
+  const cycle = await loadCycle(styles, board, market, read, stopped, warnings, clock);
+  const current = cycle.at(-1);
+  if (board) add(
+    "M4",
+    "market",
+    "\u5468\u671F\u5019\u9009",
+    current.phase ?? "\u6682\u65E0\u6CD5\u5224\u65AD",
+    [
+      current.reason,
+      current.counter && "\u53CD\u4F8B \xB7 " + current.counter,
+      current.missing.length ? "\u7F3A\u5C11" + current.missing.join("\u3001") : ""
+    ].filter(Boolean).join(" \xB7 "),
+    "\u6CAA\u6DF1300 \u65E5\u7EBF\u4E0E\u6536\u76D8\u7EDF\u8BA1 \xB7 " + date
+  );
+  for (const { id: id2, detail } of current.risks) {
+    add(
+      id2,
+      "risk",
+      cycleRiskNames[id2],
+      "\u5DF2\u89E6\u53D1",
+      detail,
+      (id2 === "R4" ? "\u6700\u9AD8\u8FDE\u677F" : "\u5168 A \u4E0A\u6DA8\u5360\u6BD4") + " \xB7 " + styles.dates[t - 1] + " \u81F3 " + date,
+      true
+    );
+  }
   if (warnings.length) add("R3", "risk", "\u6570\u636E\u5B8C\u6574\u6027", warnings.length + " \u9879\u63D0\u793A", "\u7F3A\u5931\u6216\u53E3\u5F84\u51B2\u7A81\u4F1A\u9650\u5236\u5224\u65AD\uFF0C\u8BE6\u89C1\u5FEB\u7167\u63D0\u793A\u3002", "\u672C\u5730\u6821\u9A8C");
-  if (today && shDate(clock()) !== date) throw Error("\u540C\u6B65\u671F\u95F4\u65E5\u671F\u5DF2\u5207\u6362\uFF0C\u8BF7\u91CD\u65B0\u540C\u6B65\u3002");
-  const body = { date, rules, evidence, warnings, watches };
+  const captured = clock();
+  if (shDate(windowAt(captured).end) !== session || today && shDate(captured) !== date)
+    throw Error("\u540C\u6B65\u671F\u95F4\u6536\u76D8\u7A97\u53E3\u5DF2\u5207\u6362\uFF0C\u8BF7\u91CD\u65B0\u540C\u6B65\u3002");
+  const body = { date, rules, evidence, warnings, watches, cycle, styleGaps, themes };
   const identity = { ...body, evidence: evidence.map((e) => ({
     ...e,
-    source: e.source.replace(/ · \d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/, "")
+    source: e.source.replace(/ · (?:就绪 )?\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/, "")
   })) };
   const id = createHash("sha256").update(JSON.stringify(identity)).digest("hex").slice(0, 32);
-  return { ...body, id, captured: clock() };
+  return { ...body, id, captured };
 }
 
 // src/shared/brief.ts
 var areas = { market: "\u5E02\u573A\u72B6\u6001", style: "\u98CE\u683C\u504F\u597D", themes: "\u4E3B\u7EBF\u5019\u9009", rotation: "\u8F6E\u52A8\u53D8\u5316", risk: "\u98CE\u9669\u4E0E\u53CD\u4F8B" };
 
 // server/brief-model.ts
-var promptVersion = "close-brief-v1";
+var promptVersion = "close-brief-v3";
 var DEEPSEEK_URL = "https://api.deepseek.com/chat/completions";
 var ALLOWED_MODELS = /* @__PURE__ */ new Set(["deepseek-flash", "deepseek-v4-pro"]);
 var TIMEOUT_MS = 6e4;
@@ -2045,6 +2607,8 @@ area \u53EA\u80FD\u662F\uFF1A${areaList}\u3002
 text \u4F7F\u7528\u7B80\u6D01\u4E2D\u6587\uFF0C\u53EA\u6982\u62EC\u8BE5\u7EC4\u7ED3\u8BBA\u4E0E\u5173\u7CFB\uFF0C\u4E0D\u5F97\u590D\u8FF0\u4EFB\u4F55\u963F\u62C9\u4F2F\u6570\u5B57\uFF080-9 \u6216\u5168\u89D2\uFF09\uFF0C\u4E5F\u4E0D\u8981\u4EE5\u4E2D\u6587\u6570\u5B57\u8F6C\u8FF0\u5177\u4F53\u6570\u503C\uFF0C\u6570\u503C\u7531\u672C\u5730\u8BC1\u636E\u5361\u7247\u6E32\u67D3\u3002
 refs \u53EA\u5141\u8BB8\u5F15\u7528 evidence \u4E2D\u5B58\u5728\u7684 id\uFF0C\u6BCF\u9879\u81F3\u5C11\u5305\u542B\u4E00\u6761\u4E0E\u672C\u9879 area \u76F8\u540C\u7684\u8BC1\u636E\uFF1B\u53EF\u4EE5\u8865\u5145\u5176\u4ED6\u7EC4\u7684\u8BC1\u636E\u4F5C\u4E3A\u5BF9\u7167\u6216\u53CD\u4F8B\uFF0C\u4F46\u4E0D\u5F97\u7F16\u9020\u8BC1\u636E\u3002
 \u7F3A\u5C11\u5386\u53F2\u57FA\u51C6\u65F6\uFF0C\u53EA\u63CF\u8FF0\u6837\u672C\u5185\u7684\u6BD4\u8F83\uFF0C\u4E0D\u5224\u65AD\u7EDD\u5BF9\u9AD8\u4F4E\u3001\u51B7\u6696\u3001\u7F55\u89C1\u7A0B\u5EA6\u3002\u6CA1\u6709\u5168\u5E02\u573A\u5E7F\u5EA6\u65F6\uFF0C\u4E0D\u628A\u5C40\u90E8\u6DA8\u505C\u7ED3\u6784\u5916\u63A8\u4E3A\u6574\u4E2A\u5E02\u573A\u7684\u7ED3\u8BBA\u3002
+\u5468\u671F\u9636\u6BB5\u53EA\u53EF\u5F15\u7528\u672C\u5730\u7ED9\u51FA\u7684\u5019\u9009\uFF0C\u8BF4\u660E\u4F9D\u636E\u4E0E\u53CD\u4F8B\uFF0C\u4FDD\u7559\u7F3A\u9879\u548C\u4E0D\u786E\u5B9A\u6027\u3002\u6CA1\u6709\u5019\u9009\u6216\u6682\u65E0\u6CD5\u5224\u65AD\u65F6\u4E0D\u8981\u63A8\u65AD\u9636\u6BB5\u3002\u98CE\u683C\u533A\u5206\u4E0A\u6DA8\u9886\u5148\u3001\u8DCC\u5E45\u8F83\u5C0F\u4E0E\u8DE8\u5468\u671F\u5206\u6B67\u3002\u98CE\u9669\u53EA\u89E3\u91CA\u6709\u8BC1\u636E\u7684\u89E6\u53D1\u9879\uFF0C\u7F3A\u6570\u636E\u4E0D\u7B49\u4E8E\u98CE\u9669\u6D88\u5931\u3002
+\u9898\u6750\u5F52\u5E76\u53EA\u8BF4\u660E\u5F53\u5929\u6DA8\u505C\u80A1\u91CD\u5408\u3002\u8DE8\u65E5\u9636\u6BB5\u53EA\u5F15\u7528\u6838\u5FC3\u6982\u5FF5\u672C\u5730\u5224\u5B9A\u4E0E\u5BF9\u5E94\u8BC1\u636E\uFF0C\u5173\u6CE8\u53CD\u4F8B\u3002\u7F3A\u5C11\u8FDE\u7EED\u8BB0\u5F55\u65F6\u4E0D\u8981\u636E\u70ED\u5EA6\u589E\u51CF\u63A8\u65AD\u9636\u6BB5\u3002\u4E0D\u8981\u8DE8\u7EC4\u52A0\u603B\u6216\u628A\u5173\u8054\u884C\u4E1A\u6DA8\u5E45\u5F53\u4F5C\u9898\u6750\u6536\u76CA\u3002
 \u4E0D\u5F97\u7ED9\u51FA\u6295\u8D44\u5EFA\u8BAE\uFF0C\u4E0D\u5F97\u9884\u6D4B\u6DA8\u8DCC\u6216\u6982\u7387\u3002`;
 function messagesFor(snapshot2) {
   return {
@@ -2325,13 +2889,22 @@ function defaultSources(caches, saved) {
   );
   const sources = /* @__PURE__ */ new Map([
     ["radar", () => radar(fuyaoKey, pool).then((data) => saved.radar(data))],
-    ["close/board", async (p) => boards(await fuyaoData(
-      fuyaoKey,
-      "a-share/special-data/limit-up-statistics",
-      { date: p.get("date") },
-      "\u5386\u53F2\u6DA8\u505C\u7EDF\u8BA1",
-      AbortSignal.timeout(15e3)
-    ))],
+    ["close/themes", (p) => {
+      const codes = p.get("codes").split(",");
+      if (codes.length > 6 || codes.some((c) => !/^ti\d{6}$/.test(c))) throw Error("\u9898\u6750\u6307\u6570\u4EE3\u7801\u65E0\u6548\u3002");
+      return daily(fuyaoKey, Object.fromEntries(codes.map((c) => [c, c])));
+    }],
+    ["close/board", async (p) => {
+      const date = p.get("date");
+      const row = boards(await fuyaoData(
+        fuyaoKey,
+        "a-share/special-data/limit-up-statistics",
+        { date },
+        "\u5386\u53F2\u6DA8\u505C\u7EDF\u8BA1",
+        AbortSignal.timeout(15e3)
+      ));
+      return saved.board(date, row);
+    }],
     ["styles", () => loadStyles(fuyaoKey)],
     ["radar/concepts", () => conceptCatalog(fuyaoKey)],
     ["radar/rotation", async (p) => {
@@ -2391,11 +2964,16 @@ function createServer(loaders, options = {}) {
   const files = localFiles(options.storeDir);
   const sources = loaders ? new Map(loaders) : defaultSources(caches, archive(files));
   const brief = briefService(files, (name, params) => {
+    if (name === "saved/members") return files.read("members-" + params.date + "-" + params.code);
     if (name.startsWith("saved/")) return files.read(name.slice(6) + "-" + params.date);
     return refresh(name, new URLSearchParams(params), caches, sources);
   }, options.model);
   for (const [name, loader] of Object.entries(brief)) sources.set("brief/" + name, loader);
-  sources.set("industry/archive", (p) => files.read("members-" + p.get("date") + "-" + p.get("code")));
+  sources.set("industry/archive", async (p) => {
+    const date = p.get("date"), code = p.get("code");
+    const saved = await files.read("members-" + date + "-" + code);
+    return closedMembers(saved, date, code, Date.now()) ? saved : null;
+  });
   const distRoot = path.resolve(options.dist ?? path.join(import.meta.dirname, "..", "dist"));
   return http2.createServer(async (req, res) => {
     const send = (status, body, type = "text/plain") => {
@@ -2506,7 +3084,7 @@ var config = {
 var server = createServer(void 0, { storeDir: "/tmp/.jianwei" });
 function handler(req, res) {
   const url = new URL(req.url ?? "/", "http://localhost");
-  const keep = /* @__PURE__ */ new Set(["date", "kind", "codes", "id", "model", "again"]);
+  const keep = /* @__PURE__ */ new Set(["date", "kind", "codes", "code", "id", "model", "again"]);
   for (const key of [...url.searchParams.keys()]) if (!keep.has(key)) url.searchParams.delete(key);
   req.url = url.pathname + (url.searchParams.size ? "?" + url.searchParams.toString() : "");
   server.emit("request", req, res);

@@ -16,7 +16,8 @@ import {loadStyles} from './styles.ts';
 import type {LimitPoolPayload} from '../src/shared/limit-pools.ts';
 import type {LadderPayload} from '../src/shared/ladder.ts';
 import {validDate} from '../src/shared/rotation.ts';
-import {archive, localFiles} from './close-store.ts';
+import {archive, closedMembers, localFiles} from './close-store.ts';
+import type {IndustryDetail} from '../src/shared/industry.ts';
 import {briefService, CheckUnavailable, type BriefModel} from './brief-service.ts';
 import type {SectorRef} from '../src/shared/radar.ts';
 import {readConfig, configureProxy} from './config.ts';
@@ -43,8 +44,17 @@ function defaultSources(caches: Cache, saved: ReturnType<typeof archive>): Loade
     caches, sources) as Promise<LimitPoolPayload>;
   const sources: Loaders = new Map<string, Loader>([
     ['radar', () => radar(fuyaoKey, pool).then(data => saved.radar(data))],
-    ['close/board', async p => boards(await fuyaoData(fuyaoKey, 'a-share/special-data/limit-up-statistics',
-      {date: p.get('date')!}, '历史涨停统计', AbortSignal.timeout(15000)))],
+    ['close/themes', p => {
+      const codes = p.get('codes')!.split(',');
+      if (codes.length > 6 || codes.some(c => !/^ti\d{6}$/.test(c))) throw Error('题材指数代码无效。');
+      return daily(fuyaoKey, Object.fromEntries(codes.map(c => [c, c])));
+    }],
+    ['close/board', async p => {
+      const date = p.get('date')!;
+      const row = boards(await fuyaoData(fuyaoKey, 'a-share/special-data/limit-up-statistics',
+        {date}, '历史涨停统计', AbortSignal.timeout(15000)));
+      return saved.board(date, row);
+    }],
     ['styles', () => loadStyles(fuyaoKey)],
     ['radar/concepts', () => conceptCatalog(fuyaoKey)],
     ['radar/rotation', async p => {
@@ -105,11 +115,16 @@ export function createServer(loaders?: Loaders, options: ServerOptions = {}) {
   const files = localFiles(options.storeDir);
   const sources = loaders ? new Map(loaders) : defaultSources(caches, archive(files));
   const brief = briefService(files, <T>(name: string, params?: Record<string, string>) => {
+    if (name === 'saved/members') return files.read('members-' + params!.date + '-' + params!.code) as Promise<T>;
     if (name.startsWith('saved/')) return files.read(name.slice(6) + '-' + params!.date) as Promise<T>;
     return refresh(name, new URLSearchParams(params), caches, sources) as Promise<T>;
   }, options.model);
   for (const [name, loader] of Object.entries(brief)) sources.set('brief/' + name, loader);
-  sources.set('industry/archive', p => files.read('members-' + p.get('date') + '-' + p.get('code')));
+  sources.set('industry/archive', async p => {
+    const date = p.get('date')!, code = p.get('code')!;
+    const saved = await files.read<IndustryDetail>('members-' + date + '-' + code);
+    return closedMembers(saved, date, code, Date.now()) ? saved : null;
+  });
   const distRoot = path.resolve(options.dist ?? path.join(import.meta.dirname, '..', 'dist'));
   return http.createServer(async (req, res) => {
     const send = (status: number, body: string | Buffer, type = 'text/plain') => {

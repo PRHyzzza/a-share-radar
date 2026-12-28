@@ -67,13 +67,14 @@ test('pre-open uses dated statistics and archived membership only, never current
     seen.push(name);
     if (name === 'styles') return style() as T;
     if (name === 'close/board') {
-      assert.equal(p?.date, day);
-      return {...board, timestamp:current} as T;
+      if (p?.date && style().dates.includes(p.date))
+        return {...board, date: p.date, timestamp:current} as T;
     }
     return null as T;
   };
   const s = await buildSnapshot(read, () => current);
   assert.equal(s.date, day);
+  assert.deepEqual(s.cycle?.map(d => d.sealed), style().dates.map(() => board.sealed));
   assert.ok(s.evidence.some(e => e.id === 'M1'));
   assert.ok(!seen.includes('sentiment') && !seen.includes('radar'));
   assert.ok(!s.evidence.some(e => e.id === 'M2'));
@@ -83,7 +84,7 @@ test('pre-open uses dated statistics and archived membership only, never current
     if (name === 'styles') return style() as T;
     throw Object.assign(Error('limit'), {fuyaoCode:4001});
   }, () => at);
-  assert.deepEqual(stopped, ['styles','sentiment']);
+  assert.deepEqual(stopped.filter(name=>!name.startsWith('saved/')), ['styles','sentiment']);
 });
 
 test('snapshot and report reuse, explicit revisions, failure recovery and precise next trading day', async t => {

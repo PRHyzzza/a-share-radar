@@ -3,6 +3,7 @@ import {fireEvent, render, screen, waitFor} from '@testing-library/react';
 import {BriefPage} from '../../src/pages/BriefPage.tsx';
 import {IndustryMembers} from '../../src/components/rotation/IndustryMembers.tsx';
 import type {BriefView, Report} from '../../src/shared/brief.ts';
+import type {CycleDay} from '../../src/shared/brief-cycle.ts';
 
 afterEach(() => vi.unstubAllGlobals());
 const id = 'a'.repeat(32), date = '2026-12-25', captured = Date.parse(date+'T15:05:00+08:00');
@@ -67,4 +68,36 @@ it('historical industry details use only an explicitly requested archive and no 
   await waitFor(()=>expect(screen.getByRole('status').textContent).toContain('本机没有'));
   expect(fetcher).toHaveBeenCalledTimes(1);
   expect(fetcher).toHaveBeenCalledWith('/api/industry/archive?date='+date+'&code=ti123456',expect.anything());
+});
+
+it('cycle navigation stays local, preserves the snapshot comparison and resets on archive change', async () => {
+  const day:CycleDay = {date, phase:null, reason:'缺少指数变化', counter:null, missing:['沪深300'],
+    change:null,recent:null,sealed:0,sealRate:0,highest:null,breadth:null,risks:[]};
+  const earlier:CycleDay = {...day,date:'2026-12-24',phase:'启动',reason:'封板增加',counter:'上涨占比较低',missing:[]};
+  const newer = {...data.snapshot,cycle:[earlier,day],
+    styleGaps:[{short:1,medium:-2},{short:0,medium:1},{short:null,medium:1}],
+    evidence:[...data.snapshot.evidence,{id:'D0',area:'risk',label:'红利与科技',value:'短中期分歧',detail:'分歧依据',source:'日线'}]};
+  const other = 'b'.repeat(32);
+  const fetcher = vi.fn(async (path:string) => {
+    if (path.endsWith('/index')) return Response.json({models:[],history:[{id,date,captured},{id:other,date,captured}]});
+    return Response.json({...data,snapshot:path.endsWith(id) ? newer : {...data.snapshot,id:other}});
+  });
+  vi.stubGlobal('fetch', fetcher);
+  render(<BriefPage/>);
+  await screen.findByText('缺少指数变化');
+  expect(screen.getByText('封板 0 家')).toBeTruthy();
+  expect(screen.getByText('封板率 0.00%')).toBeTruthy();
+  expect(screen.getByText('上涨占比 —')).toBeTruthy();
+  expect(screen.getByText('含持平')).toBeTruthy();
+  expect(screen.getByText('缺价')).toBeTruthy();
+  expect(screen.getByRole('link',{name:'分歧'}).getAttribute('href')).toBe('#e-D0');
+  fireEvent.click(screen.getByRole('button',{name:'2026-12-24 启动'}));
+  expect(screen.getByText(/反例 · 上涨占比较低/)).toBeTruthy();
+  expect(screen.getByText('红利 +1.00')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button',{name:'回到快照日'}));
+  expect(screen.getByText('缺少指数变化')).toBeTruthy();
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  fireEvent.change(screen.getByLabelText('历史快照'),{target:{value:other}});
+  await waitFor(()=>expect(screen.queryByText('周期候选')).toBeNull());
+  expect(fetcher).toHaveBeenCalledTimes(3);
 });

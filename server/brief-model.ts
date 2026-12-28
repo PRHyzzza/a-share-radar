@@ -1,7 +1,7 @@
 import {areas} from '../src/shared/brief.ts';
 import type {Area, CloseSnapshot, Evidence, Finding} from '../src/shared/brief.ts';
 
-export const promptVersion: string = 'close-brief-v1';
+export const promptVersion: string = 'close-brief-v3';
 
 const DEEPSEEK_URL = 'https://api.deepseek.com/chat/completions';
 const ALLOWED_MODELS = new Set(['deepseek-flash', 'deepseek-v4-pro']);
@@ -19,6 +19,8 @@ area 只能是：${areaList}。
 text 使用简洁中文，只概括该组结论与关系，不得复述任何阿拉伯数字（0-9 或全角），也不要以中文数字转述具体数值，数值由本地证据卡片渲染。
 refs 只允许引用 evidence 中存在的 id，每项至少包含一条与本项 area 相同的证据；可以补充其他组的证据作为对照或反例，但不得编造证据。
 缺少历史基准时，只描述样本内的比较，不判断绝对高低、冷暖、罕见程度。没有全市场广度时，不把局部涨停结构外推为整个市场的结论。
+周期阶段只可引用本地给出的候选，说明依据与反例，保留缺项和不确定性。没有候选或暂无法判断时不要推断阶段。风格区分上涨领先、跌幅较小与跨周期分歧。风险只解释有证据的触发项，缺数据不等于风险消失。
+题材归并只说明当天涨停股重合。跨日阶段只引用核心概念本地判定与对应证据，关注反例。缺少连续记录时不要据热度增减推断阶段。不要跨组加总或把关联行业涨幅当作题材收益。
 不得给出投资建议，不得预测涨跌或概率。`;
 
 export function messagesFor(snapshot: CloseSnapshot): {system: string; user: string} {

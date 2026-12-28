@@ -5,6 +5,7 @@ import {radar, conceptCatalog} from '../../server/radar.ts';
 import {loadGroups} from '../../server/radar-groups.ts';
 import type {GetJson} from '../../server/providers.ts';
 import {demoPools} from '../../src/shared/limit-pools.ts';
+import type {LimitPoolPayload} from '../../src/shared/limit-pools.ts';
 
 const today = '2026-12-28', previous = '2026-12-25';
 const time = (h: string) => Date.parse(today + 'T' + h + ':00+08:00');
@@ -33,6 +34,27 @@ test('radar keeps Monday stock pools separate from Friday closes and uses stock 
   assert.equal(data.rows[0].sealRate, 6 / 10);
   assert.equal(data.rows[0].delta, 0);
   assert.match(data.warnings.join(''), /家数不同/);
+});
+
+test('a stock moving between pools during sequential fetches is kept only in the newer pool', async () => {
+  const base = demoPools(today);
+  const moving = (base.up as Extract<LimitPoolPayload, {kind: 'up'}>).items[0];
+  const broken = (base.break as Extract<LimitPoolPayload, {kind: 'break'}>).items;
+  const pools = (upAt: string, breakAt: string) => async (day: string, kind: 'up' | 'break'): Promise<LimitPoolPayload> => {
+    if (day !== today) return demoPools(day)[kind];
+    if (kind === 'up') return {...base.up, kind: 'up', timestamp: time(upAt)} as LimitPoolPayload;
+    return {...base.break, kind: 'break', timestamp: time(breakAt),
+      items: [...broken, {...broken[0], thscode: moving.thscode, name: moving.name}]} as LimitPoolPayload;
+  };
+
+  const staleUp = await radar('k', pools('10:00', '10:01'), get, time('14:59'));
+  assert.ok(!staleUp.up.some(s => s.thscode === moving.thscode));
+  assert.ok(staleUp.broken.some(s => s.thscode === moving.thscode));
+  assert.match(staleUp.warnings.join(''), /重复个股/);
+
+  const freshUp = await radar('k', pools('10:02', '10:01'), get, time('14:59'));
+  assert.ok(freshUp.up.some(s => s.thscode === moving.thscode));
+  assert.ok(!freshUp.broken.some(s => s.thscode === moving.thscode));
 });
 
 test('missing yesterday never becomes a zero count, failed cross-day validation stops bad data', async () => {

@@ -118,6 +118,32 @@ test('Snapshot keeps earliest and latest ready times; intraday mixed-day data is
   assert.ok(out.warnings.some(w => /15 分钟/.test(w)));
 });
 
+test('Snapshot pagination tolerates a one-stock live total drift between pages, never a cross-day mix', async () => {
+  const out = await sentiment('drift', async raw => {
+    const url = new URL(raw);
+    if (url.pathname === boardPath) return ok(rawBoard);
+    if (url.pathname === calendarPath) return calendarOk;
+    const offset = Number(url.searchParams.get('offset'));
+    return ok({total: offset === 0 ? 5 : 4, item: rows.slice(offset, offset + 2), timestamp: at('15:30:00')});
+  });
+  assert.equal(out.market!.total, 4);
+  assert.equal(out.market!.universe, 4);
+  assert.deepEqual(out.warnings, []);
+
+  const mixed = await sentiment('cross-day', async raw => {
+    const url = new URL(raw);
+    if (url.pathname === boardPath) return ok(rawBoard);
+    if (url.pathname === calendarPath) return calendarOk;
+    const offset = Number(url.searchParams.get('offset'));
+    return ok({
+      total: 4, item: rows.slice(offset, offset + 2),
+      timestamp: offset === 0 ? at('15:30:00') : at('15:30:00', '2026-12-09')
+    });
+  });
+  assert.equal(mixed.market, null);
+  assert.match(mixed.warnings[0], /跨日/);
+});
+
 test('Calendar failure leaves the date unverified and blocks scoring; auth and limits are not swallowed', async () => {
   const out = await sentiment('extra', async raw => {
     const url = new URL(raw);

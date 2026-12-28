@@ -23,7 +23,7 @@ interface ScannedMarket {
 
 async function scanMarket(call: Call): Promise<ScannedMarket> {
   const rows: SnapshotRow[] = [], codes = new Set<string>();
-  let total: number | undefined, date: string | undefined, earliest = Infinity, latest = 0;
+  let total = 0, date: string | undefined, earliest = Infinity, latest = 0;
   // Use the actual number of returned rows, including suspended stocks.
   for (let page = 0; page < 80; page++) {
     const data = await call('a-share/prices/snapshot', {limit: '1000', offset: String(rows.length)}, '全市场快照');
@@ -31,9 +31,10 @@ async function scanMarket(call: Call): Promise<ScannedMarket> {
        !Array.isArray(data.item) || !data.item.length ||
        !Number.isSafeInteger(data.timestamp) || data.timestamp <= 0)
       throw Error('全市场快照不完整。');
-    total ??= data.total;
     date ??= shDate(data.timestamp);
-    if (total !== data.total || shDate(data.timestamp) !== date || rows.length + data.item.length > total!)
+    // The live upstream total can drift by a stock or two between pages, so
+    // only the current page's total is checked against the offset.
+    if (shDate(data.timestamp) !== date || rows.length + data.item.length > data.total)
       throw Error('快照分页跨日或股票总数变化，请重新同步。');
     // Keep the earliest and latest ready times across pages to detect intraday mixes.
     earliest = Math.min(earliest, data.timestamp);
@@ -43,12 +44,13 @@ async function scanMarket(call: Call): Promise<ScannedMarket> {
       codes.add(row.thscode);
       rows.push(row as SnapshotRow);
     }
+    total = data.total;
     if (rows.length === total) {
       return {
         rows,
         snapshot: {
           ...breadth(rows), turnoverCoverage: turnoverCoverage(rows), date: date!, timestamp: latest,
-          earliestTimestamp: earliest, latestTimestamp: latest, universe: total!
+          earliestTimestamp: earliest, latestTimestamp: latest, universe: total
         }
       };
     }

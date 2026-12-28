@@ -5,10 +5,10 @@ import {Icon} from '../components/Icon.tsx';
 import {Modal} from '../components/Modal.tsx';
 import {BriefCycle} from '../components/BriefCycle.tsx';
 import {BriefThemes} from '../components/BriefThemes.tsx';
+import {BriefEvents, stamp} from '../components/BriefEvents.tsx';
 import {areas, type BriefIndex, type BriefView, type Area} from '../shared/brief.ts';
 
 const sections = Object.keys(areas) as Area[];
-const stamp = (n: number) => new Date(n + 28800000).toISOString().slice(0, 19).replace('T', ' ');
 const channel = (m: string) => m.startsWith('https://') ? m.slice(8) :
   m.includes('/') ? 'Claude Code · ' + m : 'DeepSeek 官方 · ' + m;
 const message = (e: unknown) => e instanceof Error && /^[一-鿿A-Z]/.test(e.message) ? e.message : '本地服务未响应，请重试。';
@@ -53,18 +53,18 @@ export function BriefPage() {
     return () => ctrl.abort();
   }, []);
 
-  async function run(path: 'view' | 'snapshot' | 'generate' | 'check', id = snap?.id ?? '', again = false) {
+  async function run(path: 'view' | 'snapshot' | 'generate' | 'check' | 'events', id = snap?.id ?? '', again = false, code = '') {
     if (working) return;
     setError('');
     setCheckNote('');
     setBusy(path);
     try {
       const data = await query<BriefView>(path, path === 'snapshot' ? undefined : path === 'generate'
-        ? {id, model, again: again ? '1' : '0'} : {id});
+        ? {id, model, again: again ? '1' : '0'} : path === 'events' ? {id, code} : {id});
       setView(data);
       if (path === 'generate') setVersion(data.reports.find(r => r.model === model)?.id ?? '');
       else if (path !== 'check') setVersion('');
-      if (path === 'snapshot') {
+      if (path === 'snapshot' || path === 'events') {
         const updated = await query<BriefIndex>('index');
         setIndex(updated);
         if (!updated.models.includes(model)) setModel(updated.models[0] ?? '');
@@ -89,14 +89,14 @@ export function BriefPage() {
         <div><h1>收盘研判</h1><p>{snap ? '交易日 ' + snap.date + '　·　保存于 ' + stamp(snap.captured) + ' 北京时间' : '从最近一个已收盘的交易日开始复盘'}</p></div>
         <div className="bf-actions">
           {!!index.history.length && <select aria-label="历史快照" value={snap?.id ?? ''} disabled={working} onChange={e => void run('view', e.target.value)}>
-            {index.history.map(s => <option key={s.id} value={s.id}>{s.date} · {stamp(s.captured).slice(11)} · {s.id.slice(0, 6)}</option>)}
+            {index.history.map(s => <option key={s.id} value={s.id}>{s.date} · {s.stock ? s.stock + ' · ' : ''}{stamp(s.captured).slice(11)} · {s.id.slice(0, 6)}</option>)}
           </select>}
           <button className="primary" disabled={working || online?.market === false} onClick={() => void run('snapshot')}><Icon name="download"/>同步收盘快照</button>
         </div>
       </section>
       {error && <p className="bf-notice" role="alert">{error}{snap && ' 当前仍显示已保存的记录。'}</p>}
       {working && <p className="bf-notice bf-info" role="status">{{snapshot: '正在核对收盘行情并补取周期统计，首次同步可能需要约一分钟…', generate: '正在生成研判并逐条校验证据…',
-        check: '正在核对下一交易日收盘价…', index: '正在读取存档…', view: '正在读取快照…'}[busy]}</p>}
+        events: '正在核对事件来源和发布时间…', check: '正在核对下一交易日收盘价…', index: '正在读取存档…', view: '正在读取快照…'}[busy]}</p>}
       {!snap && !working && <section className="card bf-empty">
         <h2>先看收盘数据，再决定是否生成研判</h2>
         <p>同步会在{online ? '个人存档中' : '本机'}保存收盘快照和近 30 个交易日的周期候选。首次最多额外查询 30 日涨停统计，消耗同花顺额度。</p>
@@ -118,16 +118,19 @@ export function BriefPage() {
               {reports.map((r, i) => <option key={r.id} value={r.id}>第 {reports.length - i} 版 · {stamp(r.generated)}</option>)}
             </select>}
           </div>
-          <p>生成会将日期、指标摘要和缺失提示发送给所选模型，可能产生费用。解读仅供复盘，需核对原始证据。</p>
+          <p>生成会将日期、指标摘要{snap.events && '、个股代码及事件摘要'}和缺失提示发送给所选模型，可能产生费用。解读仅供复盘，需核对原始证据。</p>
           <p>快照 {snap.id.slice(0, 8)} · 规则 {snap.rules} · {report ? channel(report.model) + ' · ' + report.prompt : '仅展示本地指标'}</p>
         </section>
         {!!snap.warnings.length && <details className="bf-notice" open>
           <summary>数据提示 · {snap.warnings.length} 项</summary>{snap.warnings.map(w => <p key={w}>{online ? w.replace(/^本机无/, '个人存档中无') : w}</p>)}
         </details>}
+        <BriefEvents key={'events-' + snap.id} snap={snap} busy={working} canQuery={online?.market !== false}
+          finding={report?.findings.find(f => f.area === 'events')}
+          onQuery={code => void run('events', snap.id, false, code)} onOriginal={id => void run('view', id)}/>
         <BriefCycle key={snap.id} snap={snap}/>
         <BriefThemes key={'themes-' + snap.id} snap={snap}/>
         <div className="bf-layout">
-          <div className="bf-list">{sections.map((area, i) => {
+          <div className="bf-list">{sections.filter(area => area !== 'events').map((area, i) => {
             const finding = report?.findings.find(f => f.area === area);
             const items = snap.evidence.filter(e => e.area === area);
             return <section className="card bf-group" key={area}>

@@ -77,7 +77,8 @@ test('public requests without credentials never reach paid routes, the local arc
   assert.deepEqual(await (await a.post('brief/index')).json(),{models:[],history:[]});
   for (const path of ['radar','radar/metrics','radar/concepts','radar/rotation','styles','industry',
     'industry/detail','industry/archive','sentiment','sentiment/feedback','sentiment/ladder','sentiment/pools',
-    'sentiment/history','fuyao','brief/snapshot','brief/check?id='+id,'brief/view?id='+id,'brief/generate'])
+    'sentiment/history','fuyao','brief/snapshot','brief/check?id='+id,'brief/view?id='+id,'brief/generate',
+    'brief/events?id='+id+'&code=600001.SH'])
     assert.equal((await a.post(path)).status,403,path);
   assert.equal((await a.post('close/board')).status,404);
   assert.equal((await a.post('access/save',{marketKey:market},{origin:'https://other.example'})).status,403);
@@ -108,6 +109,7 @@ test('independent caches, credential rotation and revocation also apply to direc
   assert.equal(await (await a.post('styles')).json(),3);
   const status=await a.save({marketKey:null,aiKey:ai});
   assert.equal(status.market,false);
+  assert.equal((await a.post('brief/events?id='+id+'&code=600001.SH')).status,403);
   assert.equal(status.ai,true);
   assert.equal((await a.post('styles')).status,403);
   assert.equal((await a.post('access/save',{base:openaiBase,model:'sample'})).status,400);
@@ -188,7 +190,11 @@ test('real transport dispatches each visitor’s Fuyao key and never uses a serv
 test('public snapshot, report and history are private, compatible model receives only visitor credentials',async t=>{
   const dates=['2026-01-05','2026-01-06','2026-01-07','2026-01-08','2026-01-09','2026-01-12'];
   const prices=Object.fromEntries(stylePairs.flatMap(({a,b})=>[[a,[1,1,1,1,1,2]],[b,[1,1,1,1,1,1]]]));
-  const {browser,dir}=await setup(t,new Map([['styles',()=>({dates,prices})]]));
+  const {browser,dir}=await setup(t,new Map<string,()=>unknown>([
+    ['styles',()=>({dates,prices})],
+    ['close/events',()=>({captured:Date.now(),cutoff:Date.now(),coverage:['新闻 · 1 条'],
+      rows:[{kind:'news',title:'事件测试',source:'示例',detail:'',published:Date.parse(dates.at(-1)!+'T10:00:00+08:00')} ]})]
+  ]));
   const a=browser(), b=browser();
   await a.save({marketKey:market,aiKey:ai,model:'demo-model',base:openaiBase});
   await b.save({marketKey:'other-market',aiKey:'other-ai'});
@@ -218,10 +224,19 @@ test('public snapshot, report and history are private, compatible model receives
   assert.equal(response.status,200,JSON.stringify(result));
   assert.equal(result.reports[0].findings[0].text,'对照样本');
   assert.equal(remote.mock.callCount(),1);
+  const events='brief/events?id='+sid+'&code=600001.SH';
+  assert.notEqual((await b.post(events)).status,200);
+  const eventResult=await (await a.post(events)).json();
+  assert.equal(eventResult.snapshot?.events?.originalId,sid);
+  const eventView='brief/view?id='+eventResult.snapshot.id;
+  assert.notEqual((await b.post(eventView)).status,200);
+  assert.equal(remote.mock.callCount(),1);
   assert.deepEqual((await (await b.post('brief/index')).json()).history,[]);
   assert.notEqual((await b.post('brief/view?id='+sid)).status,200);
   const cleared=await a.save({marketKey:null,aiKey:null});
   assert.equal(cleared.expires,null);
+  assert.equal((await a.post(eventView)).status,200);
+  assert.equal((await a.post(events)).status,403);
   assert.equal((await a.post('brief/view?id='+sid)).status,200);
   assert.equal((await a.post(generate(index.models[0]))).status,403);
   for(const file of await readdir(dir,{recursive:true})) if(file.endsWith('.json')){

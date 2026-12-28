@@ -9,6 +9,7 @@ import type {StyleData} from '../src/shared/style-data.ts';
 import {readCliModel, readModelKey} from './config.ts';
 import {closeTime, type Store} from './close-store.ts';
 import {buildSnapshot, type ReadSource} from './brief-snapshot.ts';
+import {eventSnapshot} from './brief-events.ts';
 import {deepseek, messagesFor, parseFindings, promptVersion} from './brief-model.ts';
 
 export class CheckUnavailable extends Error {}
@@ -80,8 +81,9 @@ export function briefService(files: Store, read: ReadSource, ai = configuredMode
   }
   return {
     async index(): Promise<BriefIndex> {
-      const history = (await list<CloseSnapshot>('snap-')).map(({id, date, captured}) => ({id, date, captured}));
-      return {models: ai.models, history: history.sort((a, b) => b.captured - a.captured)};
+      const history = (await list<CloseSnapshot>('snap-')).map(({id, date, captured, events}) =>
+        ({id, date, captured, ...(events && {stock: events.code})}));
+      return {models: ai.models, history: history.sort((a, b) => b.date.localeCompare(a.date) || b.captured - a.captured)};
     },
     view: (p: URLSearchParams) => load(p.get('id')!),
     snapshot: () => once('snapshot', async () => {
@@ -89,6 +91,16 @@ export function briefService(files: Store, read: ReadSource, ai = configuredMode
       if (!await files.read('snap-' + snap.id)) await files.save('snap-' + snap.id, snap);
       return load(snap.id);
     }),
+    events(p: URLSearchParams) {
+      const id = p.get('id')!, code = p.get('code')!;
+      return once('events-' + id + '-' + code, async () => {
+        const {snapshot} = await load(id);
+        const base = snapshot.events ? (await load(snapshot.events.originalId)).snapshot : snapshot;
+        const next = await eventSnapshot(base, code, read);
+        if (!await files.read('snap-' + next.id)) await files.save('snap-' + next.id, next);
+        return load(next.id);
+      });
+    },
     generate(p: URLSearchParams) {
       const id = p.get('id')!, model = p.get('model')!;
       return once(id + '/' + model, async () => {

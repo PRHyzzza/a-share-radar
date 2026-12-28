@@ -16,6 +16,8 @@ import {loadStyles} from './styles.ts';
 import type {LimitPoolPayload} from '../src/shared/limit-pools.ts';
 import type {LadderPayload} from '../src/shared/ladder.ts';
 import {validDate} from '../src/shared/rotation.ts';
+import {stockCode} from '../src/shared/brief.ts';
+import {loadEvents} from './brief-events.ts';
 import {archive, closedMembers, localFiles, type Store} from './close-store.ts';
 import type {IndustryDetail} from '../src/shared/industry.ts';
 import type {BoardStats} from '../src/shared/types.ts';
@@ -48,6 +50,7 @@ function defaultSources(caches: Cache, saved: ReturnType<typeof archive>, fuyaoK
     caches, sources) as Promise<LimitPoolPayload>;
   const sources: Loaders = new Map<string, Loader>([
     ['radar', () => radar(fuyaoKey, pool).then(data => saved.radar(data))],
+    ['close/events', p => loadEvents(fuyaoKey, p.get('code')!, p.get('date')!, Number(p.get('captured')))],
     ['close/themes', p => {
       const codes = p.get('codes')!.split(',');
       if (codes.length > 6 || codes.some(c => !/^ti\d{6}$/.test(c))) throw Error('题材指数代码无效。');
@@ -106,7 +109,7 @@ function refresh(source: string, params: URLSearchParams, caches: Cache, loaders
   const ttl = ['radar', 'sentiment', 'sentiment/pools', 'sentiment/feedback', 'sentiment/ladder', 'industry/detail']
     .includes(source) ? 60000 : 300000;
   current.result = Promise.resolve().then(() => loaders.get(source)!(params)).then(data => {
-    const partial = source === 'sentiment/history' && (data as {warnings?: string[]})?.warnings?.length;
+    const partial = source === 'close/events' || (source === 'sentiment/history' && (data as {warnings?: string[]})?.warnings?.length);
     current.until = partial ? 0 : Date.now() + ttl;
     return data;
   }).catch(error => { caches.delete(key); throw error; });
@@ -207,7 +210,10 @@ export function createServer(loaders?: Loaders, options: ServerOptions = {}) {
         } else if (source === 'access' && !params.size) return json({mode:'local'});
         if (!ctx?.sources.has(source)) return send(404, 'Not found');
         const {sources,caches} = ctx;
-        if (source === 'brief/view' || source === 'brief/generate' || source === 'brief/check') {
+        if (source === 'brief/events') {
+          if (params.size !== 2 || !/^[a-f0-9]{32}$/.test(params.get('id') ?? '') || !stockCode.test(params.get('code') ?? ''))
+            return send(400, JSON.stringify({error: '快照编号或个股代码无效。'}), 'application/json');
+        } else if (source === 'brief/view' || source === 'brief/generate' || source === 'brief/check') {
           const generate = source === 'brief/generate';
           if (params.size !== (generate ? 3 : 1) || !/^[a-f0-9]{32}$/.test(params.get('id') ?? '') ||
               (generate && (!/^[01]$/.test(params.get('again') ?? '') || !params.get('model'))))

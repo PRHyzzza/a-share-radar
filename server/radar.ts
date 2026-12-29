@@ -47,7 +47,9 @@ export async function radar(key: string, pool: Pool, get?: GetJson, now = Date.n
   if (!prior) warnings.push('上一交易日涨停池不可用，暂不计算热度变化。');
   const result = await loadGroups(key, date, upItems, brokenItems, prior, get);
   result.warnings.push(...warnings);
+  const earliestPool = Math.min(up.earliestTimestamp ?? up.timestamp, broken.earliestTimestamp ?? broken.timestamp);
   return {...result, ready: [stats.timestamp, up.timestamp, broken.timestamp],
+    ...(earliestPool < Math.min(up.timestamp, broken.timestamp) && {earliestPool}),
     dailyDate: date <= shDate(windowAt(now).end) ? date : dates[at - 1] ?? null};
 }
 

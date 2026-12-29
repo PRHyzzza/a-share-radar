@@ -8,6 +8,8 @@ import {BriefThemes} from '../components/BriefThemes.tsx';
 import {BriefEvents, stamp} from '../components/BriefEvents.tsx';
 import {areas, callNames, type AutoCloseStatus, type BriefIndex, type BriefView, type Area} from '../shared/brief.ts';
 import {BriefAutoClose} from '../components/BriefAutoClose.tsx';
+import {BriefMonitor} from '../components/BriefMonitor.tsx';
+import type {MonitorStatus} from '../shared/monitor.ts';
 import {BriefVerification} from '../components/BriefVerification.tsx';
 import type {Verification} from '../shared/verification.ts';
 import type {RotationStudy} from '../shared/rotation-study.ts';
@@ -74,6 +76,17 @@ export function BriefPage() {
         const autoClose = await query<AutoCloseStatus>('auto',{enabled:enabled ? '1' : '0'});
         setIndex(prev=>({...prev,autoClose}));
       }
+    } catch (e) { setError(message(e)); }
+    finally { setBusy(''); }
+  }
+
+  async function monitor(params?:Record<string,string>) {
+    if (working || online) return;
+    setError('');
+    setBusy('monitor');
+    try {
+      const data = await query<MonitorStatus>('monitor',params);
+      setIndex(prev=>({...prev,monitor:data}));
     } catch (e) { setError(message(e)); }
     finally { setBusy(''); }
   }
@@ -155,12 +168,13 @@ export function BriefPage() {
       {error && <p className="bf-notice" role="alert">{error}{snap && ' 当前仍显示已保存的记录。'}</p>}
       {working && <p className="bf-notice bf-info" role="status">{{snapshot: '正在核对收盘行情并补取周期统计，首次同步可能需要约一分钟…', generate: '正在生成研判并逐条校验证据…',
         history:'正在读取历史存档…',verify:'正在核验各交易日的风格方向…',study:'正在计算行业 ETF 超额收益分布…',schedule:'正在更新归档状态…',
-        events: '正在核对事件来源和发布时间…', check: '正在核对下一交易日收盘价…', index: '正在读取存档…', view: '正在读取快照…'}[busy]}</p>}
+        monitor:'正在更新监控状态…', events: '正在核对事件来源和发布时间…', check: '正在核对下一交易日收盘价…', index: '正在读取存档…', view: '正在读取快照…'}[busy]}</p>}
       {history && reviewNote && !working && <p role="status" className="bf-notice bf-info">{reviewNote}</p>}
       {history && <BriefVerification data={history} busy={working} market={online?.market !== false}
         onUpdate={review} onOpen={(id,reportId)=>void run('view',id,{reportId})}/>}
       {!history && !online && index.autoClose && <BriefAutoClose state={index.autoClose} busy={working}
         onChange={schedule} onOpen={id=>void run('view',id)}/>}
+      {!history && !online && index.monitor && <BriefMonitor state={index.monitor} busy={working} onChange={monitor}/>}
       {!history && !snap && !working && <section className="card bf-empty">
         <h2>先看收盘数据，再决定是否生成研判</h2>
         <p>同步会在{online ? '个人存档中' : '本机'}保存收盘快照和近 30 个交易日的周期候选。首次最多额外查询 30 日涨停统计，消耗同花顺额度。</p>

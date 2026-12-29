@@ -11,8 +11,9 @@ interface Sources {
   ladder: () => Promise<LadderPayload>;
 }
 
-async function auctions(key: string, codes: string[], date: string, get?: GetJson) {
+export async function auctions(key: string, codes: string[], date: string, get?: GetJson) {
   const values = new Map<string, number>();
+  const ready:number[] = [];
   const signal = AbortSignal.timeout(16000);
   for (let start = 0; start < codes.length; start += 100) {
     const batch = codes.slice(start, start + 100);
@@ -25,6 +26,7 @@ async function auctions(key: string, codes: string[], date: string, get?: GetJso
     if (!final || !Number.isSafeInteger(data.timestamp) || shDate(data.timestamp) !== date ||
         data.timestamp < Date.parse(date + 'T09:25:00+08:00') || !Array.isArray(data.item))
       throw Error('当日竞价终态尚未就绪。');
+    ready.push(data.timestamp);
     const seen = new Set<string>();
     for (const row of data.item) {
       if (!batch.includes(row?.thscode) || seen.has(row.thscode)) throw Error('竞价快照代码不匹配或重复。');
@@ -33,7 +35,7 @@ async function auctions(key: string, codes: string[], date: string, get?: GetJso
         values.set(row.thscode, row.auction_pct);
     }
   }
-  return values;
+  return {values,ready};
 }
 
 // Use the verified snapshot session, even over weekends. All groups refer to that
@@ -93,7 +95,7 @@ export async function loadFeedback(key: string, date: string, sources: Sources,
   let auction: Map<string, number> | null = null;
   if (up?.items.length) {
     if (shDate(now) === date) {
-      auction = await optional('竞价', () => auctions(key, up.items.map(s => s.thscode), date, get));
+      auction = await optional('竞价', async () => (await auctions(key, up.items.map(s => s.thscode), date, get)).values);
     } else warnings.push('竞价接口仅提供当天数据，本次不显示历史竞价。');
   }
   function stock(code: string, name: string, streak: number | null): FeedbackStock {

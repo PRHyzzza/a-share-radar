@@ -74,6 +74,7 @@ export interface BriefIndex {
   models: string[];
   history: {id: string; date: string; captured: number; stock?: string}[];
   autoClose?: AutoCloseStatus;
+  monitor?: import('./monitor.ts').MonitorStatus;
 }
 export interface CloseAttempt {
   date: string;

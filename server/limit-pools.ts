@@ -114,7 +114,7 @@ export async function loadLimitPool(key: string, date: string, kind: PoolKind, g
   const signal = AbortSignal.timeout(25000);
   const items: PoolStock[] = [];
   const seen = new Set<string>();
-  let total = 0, pages = 1, timestamp = 0;
+  let total = 0, pages = 1, timestamp = 0, earliest = Infinity;
 
   for (let page = 1; ; page++) {
     if (page > MAX_PAGES) throw fail(kind, '分页超过上限，未使用不完整数据。');
@@ -148,12 +148,13 @@ export async function loadLimitPool(key: string, date: string, kind: PoolKind, g
       else items.push(parseDown(row, base, kind));
     }
     timestamp = Math.max(timestamp, info.timestamp);
+    earliest = Math.min(earliest, info.timestamp);
     if (page >= pages) break;
   }
 
   if (items.length !== total) throw fail(kind, '分页数量与总数不一致，未使用不完整数据。');
 
-  const common = {date, timestamp, total};
+  const common = {date, timestamp, total, ...(earliest < timestamp && {earliestTimestamp:earliest})};
   if (kind === 'up') return {...common, kind, items: items as LimitUpStock[]};
   if (kind === 'break') return {...common, kind, items: items as LimitBreakStock[]};
   return {...common, kind, items: items as LimitDownStock[]};

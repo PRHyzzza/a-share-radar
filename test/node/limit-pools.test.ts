@@ -65,6 +65,7 @@ test('fetches every page with official params, strips unknown fields and preserv
   assert.equal(out.total, 201);
   assert.equal(out.items.length, 201);
   assert.equal(out.timestamp, now + 1000);
+  assert.equal(out.earliestTimestamp,now);
   const last = out.items[200];
   assert.equal(last.thscode, '999999.SH');
   assert.equal(last.limit_up_reason, null);

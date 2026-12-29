@@ -16,6 +16,7 @@ const atClose = (ms: number, date: string, now: number) =>
 
 export function closedRadar(data: RadarPayload | null | undefined, date: string, now: number): data is RadarPayload {
   return data?.date === date && data.dailyDate === date && data.ready?.length === 3 &&
+    (data.earliestPool === undefined || atClose(data.earliestPool,date,now)) &&
     data.ready.every(ms => atClose(ms, date, now));
 }
 

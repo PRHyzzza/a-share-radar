@@ -91,6 +91,11 @@ async function tradingDate(timestamp: number, call: Call): Promise<ResolvedDate>
   }
 }
 
+// Intraday tasks need today's session, even before a daily candle exists.
+export function monitorSession(key:string, now=Date.now(), get?:GetJson) {
+  return tradingDate(now, client(key, get, 15000));
+}
+
 async function loadTape(key: string, get?: GetJson) {
   const call = client(key, get, 25000);
   const {rows, snapshot} = await scanMarket(call);

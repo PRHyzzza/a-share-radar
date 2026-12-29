@@ -42,6 +42,7 @@ export interface LimitPoolBase<K extends PoolKind, T> {
   kind: K;
   /** Ready time reported by the upstream endpoint (Unix ms). */
   timestamp: number;
+  earliestTimestamp?: number;
   total: number;
   items: T[];
 }

@@ -5,11 +5,13 @@ import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {daily, fuyaoData, tencent, shDate, windowAt} from './providers.ts';
 import {boards} from '../src/shared/sentiment-stats.ts';
-import {sentiment, history, sharedTape} from './market-feed.ts';
+import {sentiment, history, sharedTape, monitorSession} from './market-feed.ts';
 import {industryDetail} from './industry.ts';
 import {loadLimitPool} from './limit-pools.ts';
 import {loadLadder} from './ladder.ts';
-import {loadFeedback} from './feedback.ts';
+import {loadFeedback, auctions} from './feedback.ts';
+import {monitor} from './monitor.ts';
+import {liveStyles} from './monitor-sample.ts';
 import {radar, conceptCatalog} from './radar.ts';
 import {loadMetrics} from './radar-metrics.ts';
 import {loadStyles, styleCalendar} from './styles.ts';
@@ -54,6 +56,9 @@ function defaultSources(caches: Cache, saved: ReturnType<typeof archive>, fuyaoK
   const sources: Loaders = new Map<string, Loader>([
     ['radar', () => radar(fuyaoKey, pool).then(data => saved.radar(data))],
     ['close/calendar', () => styleCalendar(fuyaoKey)],
+    ['close/monitor-session', () => monitorSession(fuyaoKey)],
+    ['close/auction-now', p => auctions(fuyaoKey,p.get('codes')!.split(','),p.get('date')!)],
+    ['close/style-now', () => liveStyles(fuyaoKey)],
     ['close/events', p => loadEvents(fuyaoKey, p.get('code')!, p.get('date')!, Number(p.get('captured')))],
     ['close/themes', p => {
       const codes = p.get('codes')!.split(',');
@@ -113,7 +118,8 @@ function refresh(source: string, params: URLSearchParams, caches: Cache, loaders
   const ttl = ['radar', 'sentiment', 'sentiment/pools', 'sentiment/feedback', 'sentiment/ladder', 'industry/detail']
     .includes(source) ? 60000 : 300000;
   current.result = Promise.resolve().then(() => loaders.get(source)!(params)).then(data => {
-    const partial = source === 'close/events' || (source === 'sentiment/history' && (data as {warnings?: string[]})?.warnings?.length);
+    const partial = ['close/events','close/monitor-session','close/auction-now','close/style-now'].includes(source)
+      || (source === 'sentiment/history' && (data as {warnings?: string[]})?.warnings?.length);
     current.until = partial ? 0 : Date.now() + ttl;
     return data;
   }).catch(error => { caches.delete(key); throw error; });
@@ -124,26 +130,31 @@ function refresh(source: string, params: URLSearchParams, caches: Cache, loaders
 function services(files: Store, marketKey: string, model?: BriefModel, loaders?: Loaders, allowSchedule = false) {
   const caches: Cache = new Map();
   const sources = loaders ? new Map(loaders) : defaultSources(caches, archive(files), marketKey);
-  const {scheduledSnapshot, ...brief} = briefService(files, <T>(name: string, params?: Record<string, string>) => {
+  const read = <T>(name: string, params?: Record<string, string>) => {
     if (name === 'saved/members') return files.read('members-' + params!.date + '-' + params!.code) as Promise<T>;
     if (name.startsWith('saved/')) return files.read(name.slice(6) + '-' + params!.date) as Promise<T>;
     return refresh(name, new URLSearchParams(params), caches, sources) as Promise<T>;
-  }, model);
+  };
+  const {scheduledSnapshot, ...brief} = briefService(files, read, model);
   for (const [name, loader] of Object.entries(brief)) sources.set('brief/' + name, loader);
   const auto = allowSchedule && sources.has('close/calendar') ? autoClose(files, {
     available:!!loaders || !!marketKey, index:brief.index, capture:scheduledSnapshot,
     calendar:()=>refresh('close/calendar', new URLSearchParams(), caches, sources) as Promise<string[]>
   }) : undefined;
-  if (auto) {
-    sources.set('brief/index', async () => ({...await brief.index(), autoClose:await auto.status()}));
-    sources.set('brief/auto', p => auto.change(p.get('enabled') === '1'));
-  }
+  const watch = allowSchedule && sources.has('close/monitor-session') ? monitor(files,read,!!loaders || !!marketKey) : undefined;
+  if (auto || watch) sources.set('brief/index', async () => ({
+    ...await brief.index(),autoClose:await auto?.status(),monitor:await watch?.status()
+  }));
+  if (auto) sources.set('brief/auto', p => auto.change(p.get('enabled') === '1'));
+  if (watch) sources.set('brief/monitor', p => p.has('mode')
+    ? watch.change(p.get('mode') === 'auction' ? 'auction' : 'intraday',p.get('enabled') === '1')
+    : watch.status(p.get('date') ?? undefined));
   sources.set('industry/archive', async p => {
     const date = p.get('date')!, code = p.get('code')!;
     const saved = await files.read<IndustryDetail>('members-' + date + '-' + code);
     return closedMembers(saved, date, code, Date.now()) ? saved : null;
   });
-  return {caches,sources,auto};
+  return {caches,sources,auto,watch};
 }
 
 export function createServer(loaders?: Loaders, options: ServerOptions = {}) {
@@ -151,7 +162,7 @@ export function createServer(loaders?: Loaders, options: ServerOptions = {}) {
   const access = mode ? publicAccess(mode, options.storeDir) : null;
   const local = access ? null : services(localFiles(options.storeDir), localKey, options.model, loaders, options.autoClose);
   const sessions = new WeakMap<NonNullable<Visitor['session']>,ReturnType<typeof services>>();
-  const free = {sources:new Map<string,Loader>([['tencent',()=>tencent()]]),caches:new Map() as Cache,auto:undefined};
+  const free = {sources:new Map<string,Loader>([['tencent',()=>tencent()]]),caches:new Map() as Cache,auto:undefined,watch:undefined};
   function forVisitor({session,files}:Visitor, source:string) {
     if (source === 'tencent') return free;
     if (source === 'brief/generate') {
@@ -222,7 +233,13 @@ export function createServer(loaders?: Loaders, options: ServerOptions = {}) {
         } else if (source === 'access' && !params.size) return json({mode:'local'});
         if (!ctx?.sources.has(source)) return send(404, 'Not found');
         const {sources,caches} = ctx;
-        if (source === 'brief/auto') {
+        if (source === 'brief/monitor') {
+          const view = params.size === 1 && validDate(params.get('date') ?? '');
+          const toggle = params.size === 2 && /^(auction|intraday)$/.test(params.get('mode') ?? '') &&
+            /^[01]$/.test(params.get('enabled') ?? '');
+          if (params.size && !view && !toggle)
+            return send(400,JSON.stringify({error:'监控设置无效。'}),'application/json');
+        } else if (source === 'brief/auto') {
           if (params.size !== 1 || !/^[01]$/.test(params.get('enabled') ?? ''))
             return send(400,JSON.stringify({error:'自动归档设置无效。'}),'application/json');
         } else if (source === 'brief/events') {
@@ -270,6 +287,10 @@ export function createServer(loaders?: Loaders, options: ServerOptions = {}) {
   if (local?.auto) {
     server.once('listening',local.auto.start);
     server.once('close',local.auto.stop);
+  }
+  if (local?.watch) {
+    server.once('listening',local.watch.start);
+    server.once('close',local.watch.stop);
   }
   return server;
 }

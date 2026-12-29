@@ -15,6 +15,7 @@ export interface SectorRow extends SectorRef {
 }
 export interface RadarPayload {
   ready?: number[];
+  earliestPool?: number;
   date: string;
   dailyDate?: string | null;
   previous: string | null;

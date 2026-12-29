@@ -124,6 +124,10 @@ test('independent caches, credential rotation and revocation also apply to direc
   assert.equal(first.ai,false);
   assert.equal((await a.post('brief/generate')).status,403);
   assert.equal((await a.post('brief/auto?enabled=1')).status,404);
+  assert.equal((await a.post('brief/monitor?mode=intraday&enabled=1')).status,404);
+  assert.equal((await a.post('brief/monitor')).status,404);
+  assert.equal((await a.post('close/style-now')).status,404);
+  assert.equal((await (await a.post('brief/index')).json()).monitor,undefined);
   assert.equal((await a.post('brief/scheduledSnapshot')).status,404);
   assert.equal((await a.post('close/calendar')).status,404);
   assert.equal((await (await a.post('brief/index')).json()).autoClose,undefined);

@@ -12,7 +12,8 @@ import {loadLadder} from './ladder.ts';
 import {loadFeedback} from './feedback.ts';
 import {radar, conceptCatalog} from './radar.ts';
 import {loadMetrics} from './radar-metrics.ts';
-import {loadStyles} from './styles.ts';
+import {loadStyles, styleCalendar} from './styles.ts';
+import {autoClose} from './auto-close.ts';
 import type {LimitPoolPayload} from '../src/shared/limit-pools.ts';
 import type {LadderPayload} from '../src/shared/ladder.ts';
 import {validDate} from '../src/shared/rotation.ts';
@@ -34,6 +35,8 @@ export interface ServerOptions {
   storeDir?: string;
   model?: BriefModel;
   deployment?: PublicDeployment;
+  /** Only the standalone local entry point should run persisted background jobs. */
+  autoClose?: boolean;
 }
 
 const types: Record<string, string> = {
@@ -50,6 +53,7 @@ function defaultSources(caches: Cache, saved: ReturnType<typeof archive>, fuyaoK
     caches, sources) as Promise<LimitPoolPayload>;
   const sources: Loaders = new Map<string, Loader>([
     ['radar', () => radar(fuyaoKey, pool).then(data => saved.radar(data))],
+    ['close/calendar', () => styleCalendar(fuyaoKey)],
     ['close/events', p => loadEvents(fuyaoKey, p.get('code')!, p.get('date')!, Number(p.get('captured')))],
     ['close/themes', p => {
       const codes = p.get('codes')!.split(',');
@@ -117,34 +121,42 @@ function refresh(source: string, params: URLSearchParams, caches: Cache, loaders
   return current.result;
 }
 
-function services(files: Store, marketKey: string, model?: BriefModel, loaders?: Loaders) {
+function services(files: Store, marketKey: string, model?: BriefModel, loaders?: Loaders, allowSchedule = false) {
   const caches: Cache = new Map();
   const sources = loaders ? new Map(loaders) : defaultSources(caches, archive(files), marketKey);
-  const brief = briefService(files, <T>(name: string, params?: Record<string, string>) => {
+  const {scheduledSnapshot, ...brief} = briefService(files, <T>(name: string, params?: Record<string, string>) => {
     if (name === 'saved/members') return files.read('members-' + params!.date + '-' + params!.code) as Promise<T>;
     if (name.startsWith('saved/')) return files.read(name.slice(6) + '-' + params!.date) as Promise<T>;
     return refresh(name, new URLSearchParams(params), caches, sources) as Promise<T>;
   }, model);
   for (const [name, loader] of Object.entries(brief)) sources.set('brief/' + name, loader);
+  const auto = allowSchedule && sources.has('close/calendar') ? autoClose(files, {
+    available:!!loaders || !!marketKey, index:brief.index, capture:scheduledSnapshot,
+    calendar:()=>refresh('close/calendar', new URLSearchParams(), caches, sources) as Promise<string[]>
+  }) : undefined;
+  if (auto) {
+    sources.set('brief/index', async () => ({...await brief.index(), autoClose:await auto.status()}));
+    sources.set('brief/auto', p => auto.change(p.get('enabled') === '1'));
+  }
   sources.set('industry/archive', async p => {
     const date = p.get('date')!, code = p.get('code')!;
     const saved = await files.read<IndustryDetail>('members-' + date + '-' + code);
     return closedMembers(saved, date, code, Date.now()) ? saved : null;
   });
-  return {caches,sources};
+  return {caches,sources,auto};
 }
 
 export function createServer(loaders?: Loaders, options: ServerOptions = {}) {
   const mode = options.deployment ?? deployment;
   const access = mode ? publicAccess(mode, options.storeDir) : null;
-  const local = access ? null : services(localFiles(options.storeDir), localKey, options.model, loaders);
+  const local = access ? null : services(localFiles(options.storeDir), localKey, options.model, loaders, options.autoClose);
   const sessions = new WeakMap<NonNullable<Visitor['session']>,ReturnType<typeof services>>();
-  const free = {sources:new Map<string,Loader>([['tencent',()=>tencent()]]),caches:new Map() as Cache};
+  const free = {sources:new Map<string,Loader>([['tencent',()=>tencent()]]),caches:new Map() as Cache,auto:undefined};
   function forVisitor({session,files}:Visitor, source:string) {
     if (source === 'tencent') return free;
     if (source === 'brief/generate') {
       if (!session?.aiKey) throw new AccessError('请先在「密钥设置」填写自己的 AI 密钥。',403);
-    } else if (!['brief/index','brief/view','industry/archive'].includes(source) && !session?.marketKey)
+    } else if (!['brief/index','brief/view','brief/history','industry/archive'].includes(source) && !session?.marketKey)
       throw new AccessError('请先在「密钥设置」填写自己的同花顺密钥。',403);
     if (!files) throw new AccessError('请先配置自己的密钥以使用个人存档。',403);
     const existing = session && sessions.get(session);
@@ -210,7 +222,10 @@ export function createServer(loaders?: Loaders, options: ServerOptions = {}) {
         } else if (source === 'access' && !params.size) return json({mode:'local'});
         if (!ctx?.sources.has(source)) return send(404, 'Not found');
         const {sources,caches} = ctx;
-        if (source === 'brief/events') {
+        if (source === 'brief/auto') {
+          if (params.size !== 1 || !/^[01]$/.test(params.get('enabled') ?? ''))
+            return send(400,JSON.stringify({error:'自动归档设置无效。'}),'application/json');
+        } else if (source === 'brief/events') {
           if (params.size !== 2 || !/^[a-f0-9]{32}$/.test(params.get('id') ?? '') || !stockCode.test(params.get('code') ?? ''))
             return send(400, JSON.stringify({error: '快照编号或个股代码无效。'}), 'application/json');
         } else if (source === 'brief/view' || source === 'brief/generate' || source === 'brief/check') {
@@ -252,6 +267,10 @@ export function createServer(loaders?: Loaders, options: ServerOptions = {}) {
     send(404, 'Not found');
   });
   if (access) server.once('close',access.close);
+  if (local?.auto) {
+    server.once('listening',local.auto.start);
+    server.once('close',local.auto.stop);
+  }
   return server;
 }
 
@@ -268,7 +287,7 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
     proxyError = error as Error;
     console.error(proxyError.message);
   }
-  server = createServer();
+  server = createServer(undefined,{autoClose:true});
   server.on('error', (err: NodeJS.ErrnoException) => {
     console.error(err.code === 'EADDRINUSE' ? '端口已被占用，请设置其他 PORT。' : err.message);
     process.exitCode = 1;

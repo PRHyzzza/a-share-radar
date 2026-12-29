@@ -7,6 +7,7 @@ export interface EventRow {
   title: string;
   source: string;
   published: number | null;
+  latest?: number;
   url: string | null;
   detail: string;
   hypothesis: boolean;
@@ -54,10 +55,6 @@ function isPublishedOnDay(value: unknown, date: string, cutoff: number, observed
 
 function missingTimeAllowed(observed: number, cutoff: number, date: string): boolean {
   return shDate(observed) === date && observed <= cutoff;
-}
-
-function badAuxiliaryTime(value: unknown, cutoff: number, observed: number): boolean {
-  return value != null && (!isValidEpochMs(value) || value > Math.min(cutoff, observed));
 }
 
 function cleanText(value: unknown, maxLength: number): string {
@@ -142,7 +139,7 @@ function buildMonitor(data: unknown, code: string, date: string, cutoff: number,
   return rows;
 }
 
-function buildNotice(data: unknown, date: string, cutoff: number, observed: number): EventRow[] {
+function buildNotice(data: unknown, code: string, date: string, cutoff: number, observed: number): EventRow[] {
   const root = asRecord(data);
   const list = asList(root, 'items');
   if (!missingTimeAllowed(observed, cutoff, date)) return [];
@@ -150,7 +147,7 @@ function buildNotice(data: unknown, date: string, cutoff: number, observed: numb
   const rows: EventRow[] = [];
   for (const item of list) {
     if (!isRecord(item)) continue;
-    if (item.date !== date) continue;
+    if (item.date !== date || (item.thscode != null && item.thscode !== code)) continue;
 
     const title = cleanText(item.title, MAX_TITLE);
     if (title === '') continue;
@@ -161,7 +158,7 @@ function buildNotice(data: unknown, date: string, cutoff: number, observed: numb
   return rows;
 }
 
-function buildAnomaly(data: unknown, date: string, cutoff: number, observed: number): EventRow[] {
+function buildAnomaly(data: unknown, code: string, date: string, cutoff: number, observed: number): EventRow[] {
   const root = asRecord(data);
   const list = asList(root, 'items');
 
@@ -169,27 +166,27 @@ function buildAnomaly(data: unknown, date: string, cutoff: number, observed: num
   for (const item of list) {
     if (!isRecord(item)) continue;
 
+    if (item.thscode != null && item.thscode !== code) continue;
     const published = item.first_publish_time;
     if (!isPublishedOnDay(published, date, cutoff, observed)) continue;
 
-    if (
-      badAuxiliaryTime(item.create_time, cutoff, observed) ||
-      badAuxiliaryTime(item.last_anomaly_time, cutoff, observed) ||
-      badAuxiliaryTime(item.tag_code_update_time, cutoff, observed)
-    ) {
-      continue;
-    }
+    const times = [item.create_time, item.last_anomaly_time, item.tag_code_update_time].filter(t => t != null);
+    if (!times.every(isValidEpochMs)) continue;
+    const latest = Math.max(published, ...times);
+    if (latest > Math.min(cutoff, observed)) continue;
+    // First publication dates the event, not later edits to the prose.
+    const historical = observed > cutoff;
+    const title = historical && item.tag_code_update_time == null ? '异动解读' :
+      cleanText(item.tag_name, MAX_TITLE) || '异动解读';
+    const detail = historical ? '跨日补查，无法核实当时的解读正文。' : cleanText(item.analysis_content, MAX_DETAIL);
 
-    const title = cleanText(item.tag_name, MAX_TITLE) || '异动解读';
-    const detail = cleanText(item.analysis_content, MAX_DETAIL);
-
-    rows.push({kind:'anomaly', title, source:DEFAULT_SOURCE.anomaly, published,
+    rows.push({kind:'anomaly', title, source:DEFAULT_SOURCE.anomaly, published, latest,
       url:safeUrl(item.link_url), detail, hypothesis:true});
   }
   return rows;
 }
 
-function buildNews(data: unknown, date: string, cutoff: number, observed: number): EventRow[] {
+function buildNews(data: unknown, code: string, date: string, cutoff: number, observed: number): EventRow[] {
   const root = asRecord(data);
   const list = asList(root, 'items');
 
@@ -197,6 +194,7 @@ function buildNews(data: unknown, date: string, cutoff: number, observed: number
   for (const item of list) {
     if (!isRecord(item)) continue;
 
+    if (item.thscode != null && item.thscode !== code) continue;
     const published = item.publish_time_ms;
     if (!isPublishedOnDay(published, date, cutoff, observed)) continue;
 
@@ -223,11 +221,11 @@ export function eventRows(kind: EventKind, data: unknown, code: string, date: st
     case 'monitor':
       return finalize(buildMonitor(data, code, date, cutoff, observed));
     case 'anomaly':
-      return finalize(buildAnomaly(data, date, cutoff, observed));
+      return finalize(buildAnomaly(data, code, date, cutoff, observed));
     case 'notice':
-      return finalize(buildNotice(data, date, cutoff, observed));
+      return finalize(buildNotice(data, code, date, cutoff, observed));
     case 'news':
-      return finalize(buildNews(data, date, cutoff, observed));
+      return finalize(buildNews(data, code, date, cutoff, observed));
     default:
       throw new Error(MALFORMED_MESSAGE);
   }

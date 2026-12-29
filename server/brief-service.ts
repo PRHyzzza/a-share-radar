@@ -4,15 +4,20 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {execFile} from 'node:child_process';
 import type {BriefIndex, BriefView, CloseSnapshot, Report, CheckResult, Finding} from '../src/shared/brief.ts';
-import {spread, side} from '../src/shared/style-math.ts';
 import type {StyleData} from '../src/shared/style-data.ts';
+import type {MarketData} from '../src/shared/types.ts';
+import type {Verification} from '../src/shared/verification.ts';
+import {rotationStudy, type RotationStudy} from '../src/shared/rotation-study.ts';
+import {sectors} from '../src/shared/rotation.ts';
 import {readCliModel, readModelKey} from './config.ts';
-import {closeTime, type Store} from './close-store.ts';
+import type {Store} from './close-store.ts';
+import {shDate, windowAt} from './providers.ts';
+import {CheckUnavailable, nextCheck, originals, samplesFor} from './brief-verification.ts';
 import {buildSnapshot, type ReadSource} from './brief-snapshot.ts';
 import {eventSnapshot} from './brief-events.ts';
 import {deepseek, messagesFor, parseFindings, promptVersion} from './brief-model.ts';
 
-export class CheckUnavailable extends Error {}
+export {CheckUnavailable};
 export interface BriefModel {
   models: string[];
   run: (model: string, snapshot: CloseSnapshot) => Promise<Finding[]>;
@@ -55,10 +60,10 @@ function configuredModel(): BriefModel {
 }
 
 export function briefService(files: Store, read: ReadSource, ai = configuredModel(), clock = Date.now) {
-  const pending = new Map<string, Promise<BriefView>>();
-  function once(key: string, action: () => Promise<BriefView>) {
+  const pending = new Map<string, Promise<unknown>>();
+  function once<T>(key: string, action: () => Promise<T>) {
     const current = pending.get(key);
-    if (current) return current;
+    if (current) return current as Promise<T>;
     const job = action().finally(() => pending.delete(key));
     pending.set(key, job);
     return job;
@@ -79,18 +84,67 @@ export function briefService(files: Store, read: ReadSource, ai = configuredMode
     const check = await files.read<CheckResult>('check-' + id);
     return {snapshot, reports: reports.sort((a, b) => b.generated - a.generated), check: check ?? undefined};
   }
+  // A manual check and a batch may overlap. Re-read inside the same per-snapshot job
+  // so a partial response can never overwrite a result that has already been frozen.
+  function verifyOne(snap: CloseSnapshot, prices: () => Promise<StyleData>) {
+    const key = 'check-' + snap.id;
+    return once(key, async () => {
+      const previous = await files.read<CheckResult>(key);
+      if (previous && previous.results.every(r => r.met !== null)) return previous;
+      const result = nextCheck(snap, previous, await prices(), clock());
+      await files.save(key, result);
+      return result;
+    });
+  }
+  async function history(update = false): Promise<Verification> {
+    const now = clock();
+    const snaps = originals(await list<CloseSnapshot>('snap-'), now);
+    const reports = new Map<string, Report[]>();
+    for (const r of await list<Report>('report-')) {
+      const group = reports.get(r.snapshotId) ?? [];
+      group.push(r);
+      reports.set(r.snapshotId, group);
+    }
+    const samples: Verification['samples'] = [];
+    let styles: Promise<StyleData> | undefined;
+    const prices = () => styles ??= read<StyleData>('styles');
+    for (const snap of snaps) {
+      let check: CheckResult | null;
+      try {
+        check = update ? await verifyOne(snap, prices) : await files.read<CheckResult>('check-' + snap.id);
+      } catch (error) {
+        if (!(error instanceof CheckUnavailable)) throw error;
+        check = await files.read<CheckResult>('check-' + snap.id);
+      }
+      samples.push(...samplesFor(snap, reports.get(snap.id) ?? [], check, clock()));
+    }
+    const study = await files.read<RotationStudy>('rotation-study');
+    return {samples, study:study && study.end <= shDate(windowAt(now).end) ? study : null};
+  }
+  function capture(target?: string) {
+    return once('snapshot', async () => {
+      const snap = await buildSnapshot(read, clock, target);
+      if (!await files.read('snap-' + snap.id)) await files.save('snap-' + snap.id, snap);
+      return load(snap.id);
+    });
+  }
   return {
+    scheduledSnapshot: (date: string) => capture(date),
+    history: () => history(),
+    verify: () => once('verify', () => history(true)),
+    study: () => once('study', async () => {
+      const data = await read<MarketData>('fuyao');
+      const study = rotationStudy(data, sectors, shDate(windowAt(clock()).end));
+      await files.save('rotation-study', study);
+      return study;
+    }),
     async index(): Promise<BriefIndex> {
       const history = (await list<CloseSnapshot>('snap-')).map(({id, date, captured, events}) =>
         ({id, date, captured, ...(events && {stock: events.code})}));
       return {models: ai.models, history: history.sort((a, b) => b.date.localeCompare(a.date) || b.captured - a.captured)};
     },
     view: (p: URLSearchParams) => load(p.get('id')!),
-    snapshot: () => once('snapshot', async () => {
-      const snap = await buildSnapshot(read, clock);
-      if (!await files.read('snap-' + snap.id)) await files.save('snap-' + snap.id, snap);
-      return load(snap.id);
-    }),
+    snapshot: () => capture(),
     events(p: URLSearchParams) {
       const id = p.get('id')!, code = p.get('code')!;
       return once('events-' + id + '-' + code, async () => {
@@ -115,26 +169,11 @@ export function briefService(files: Store, read: ReadSource, ai = configuredMode
         return load(id);
       });
     },
-    check(p: URLSearchParams) {
+    async check(p: URLSearchParams) {
       const id = p.get('id')!;
-      return once('check-' + id, async () => {
-        const view = await load(id), {snapshot, check} = view;
-        if (check && check.results.every(r => r.met !== null)) return view;
-        const data = await read<StyleData>('styles');
-        const at = data.dates.indexOf(snapshot.date), next = at + 1, date = data.dates[next];
-        if (at < 0) throw new CheckUnavailable('原交易日已超出日线窗口，无法确认下一交易日。');
-        if (!date || date <= snapshot.date || closeTime(date) > clock())
-          throw new CheckUnavailable('下一交易日尚未收盘或日线未就绪。');
-        if (snapshot.captured >= Date.parse(date + 'T09:15:00+08:00'))
-          throw new CheckUnavailable('快照保存时下一交易日已进入竞价，跳过事后验证。');
-        const results = snapshot.watches.map(({a, b, sign}, i) => {
-          if (check?.date === date && check.results[i]?.met != null) return check.results[i];
-          const gap = spread(data, a, b, next, 5);
-          return {gap, met: gap === null ? null : side(gap) === sign};
-        });
-        await files.save('check-' + id, {snapshotId: id, date, checked: clock(), results});
-        return load(id);
-      });
+      const view = await load(id);
+      const check = await verifyOne(view.snapshot, () => read<StyleData>('styles'));
+      return {...view, check};
     }
   };
 }

@@ -1,14 +1,20 @@
 import {fuyaoData, parseTradingDates, shDate, windowAt, type GetJson} from './providers.ts';
 import {styleNames, type StyleData} from '../src/shared/style-data.ts';
 
-export async function loadStyles(key: string, get?: GetJson, now = Date.now()): Promise<StyleData> {
+export async function styleCalendar(key: string, get?: GetJson, now = Date.now(), signal = AbortSignal.timeout(15000)) {
   const {start, end} = windowAt(now);
-  const signal = AbortSignal.timeout(30000);
   const calendar = await fuyaoData(key, 'a-share/calendar/trading-days', {
     start_date: shDate(start).replaceAll('-', ''), end_date: shDate(end).replaceAll('-', '')
   }, '交易日历', signal, get);
   const dates = parseTradingDates(calendar).filter(d => d >= shDate(start) && d <= shDate(end));
   if (dates.length < 2) throw Error('市场风格缺少可用的交易日历。');
+  return dates;
+}
+
+export async function loadStyles(key: string, get?: GetJson, now = Date.now()): Promise<StyleData> {
+  const {start, end} = windowAt(now);
+  const signal = AbortSignal.timeout(30000);
+  const dates = await styleCalendar(key, get, now, signal);
   const codes = Object.keys(styleNames);
   const result = await fuyaoData(key, 'a-share-index/prices/historical-batch', {
     thscodes: codes.join(','), interval: '1d', start: String(start), end: String(end)

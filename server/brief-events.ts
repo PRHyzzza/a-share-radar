@@ -27,13 +27,18 @@ export async function loadEvents(key: string, code: string, date: string, captur
   const historicalCutoff = Math.min(captured, Date.parse(date + 'T23:59:59.999+08:00'));
   const signal = AbortSignal.timeout(45000);
   const rows: EventBatch['rows'] = [], coverage: string[] = [];
-  let stopped = '';
+  let stopped = '', lastObserved = started;
   async function source(kind: EventKind, path: string, params: Record<string, string>) {
     const label = labels[kind];
     if (stopped) { coverage.push(label + ' · 已暂停'); return; }
     try {
       const data = await fuyaoData(key, path, params, label, signal, get);
       const observed = clock();
+      if (observed < lastObserved || shDate(observed) !== shDate(started)) {
+        stopped = '时钟变化';
+        return;
+      }
+      lastObserved = observed;
       const items = eventRows(kind, data, code, date, today ? observed : historicalCutoff, observed);
       const kept = items.slice(0, kind === 'news' ? 5 : 3);
       const partial = items.length > kept.length || (kind === 'news' && data.has_more) ||
@@ -57,7 +62,7 @@ export async function loadEvents(key: string, code: string, date: string, captur
   } else coverage.push('龙虎榜、重点监控与公告缺少精确发布时间，历史补查已跳过');
   await source('news','news/stock/timeline-list',{thscode:code,offset:'first',size:'100'});
   const end = clock();
-  if (shDate(end) !== shDate(started) || end < started || rows.some(r => r.observed > end))
+  if (stopped === '时钟变化' || shDate(end) !== shDate(started) || end < lastObserved)
     throw Error('查询期间日期或时钟变化，请重试。');
   if (!rows.length) throw Error('没有可核实的同日事件，未另存。' + coverage.join('，'));
   return {captured:end, cutoff:today ? end : historicalCutoff, coverage, rows};
@@ -71,7 +76,9 @@ export async function eventSnapshot(base: CloseSnapshot, code: string, read: Rea
   const stock = [base.themes?.stocks[code]?.name, code].filter(Boolean).join(' ');
   const extra = rows.map((row, i): Evidence => {
     const when = row.published === null ? '发布时间未提供 · 采集 ' + stamp(row.observed) :
-      '发布 ' + stamp(row.published) + (row.published > closeTime(base.date) ? '（盘后）' : '');
+      (row.kind === 'anomaly' ? '首次解读 ' : '发布 ') + stamp(row.published) +
+      (row.latest && row.latest > row.published ? ' · 最晚记录 ' + stamp(row.latest) : '') +
+      ((row.latest ?? row.published) > closeTime(base.date) ? '（盘后）' : '');
     return {id:'E' + (i+1), area:'events', label:row.kind === 'monitor' ? stock : stock + ' · ' + labels[row.kind],
       value:(row.hypothesis ? '假设 · ' : '') + row.title, detail:row.detail,
       source:row.source + ' · ' + when, ...(row.url && {url:row.url})};

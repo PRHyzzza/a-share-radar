@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtemp, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {loadEvents} from '../../server/brief-events.ts';
+import {eventSnapshot, loadEvents} from '../../server/brief-events.ts';
 import {briefService} from '../../server/brief-service.ts';
 import {messagesFor, parseFindings} from '../../server/brief-model.ts';
 import {closeTime, localFiles} from '../../server/close-store.ts';
@@ -61,6 +61,25 @@ test('跨日补查只用可回溯的新闻和异动，严格锁定原快照时�
   assert.equal(batch.rows.length,2);
   assert.doesNotMatch(JSON.stringify(batch.rows),/较晚|未来|错误日期/);
   assert.ok(batch.rows.some(r=>r.title==='已公开'));
+  assert.doesNotMatch(JSON.stringify(batch.rows),/大涨|"detail":"解读"/);
+});
+
+test('盘后更新的异动不冒充盘中已知信息，跨日不回填当前正文', async () => {
+  const first = captured - 3600000;
+  const get: GetJson = async url => url.includes('/anomaly/') ? {code:0,data:{items:[
+    {first_publish_time:first,tag_code_update_time:now,tag_name:'晚更新',analysis_content:'晚间改写'},
+    {first_publish_time:first,tag_code_update_time:first,tag_name:'早更新',analysis_content:'无法回溯'}
+  ]}} : {code:0,data:{items:[{thscode:'000001.SZ',title:'其他股票',publish_time_ms:first,date}]}};
+  const build = (time:number) => eventSnapshot(snapshot,code,async <T>()=>
+    await loadEvents('key',code,date,captured,get,()=>time) as T);
+  const today = await build(now);
+  assert.match(today.evidence.find(e=>e.value.includes('晚更新'))!.source,/首次解读 .*最晚记录 .*盘后/);
+  assert.doesNotMatch(JSON.stringify(today),/其他股票/);
+  const historical = await build(now+86400000);
+  assert.match(JSON.stringify(historical),/早更新/);
+  assert.doesNotMatch(JSON.stringify(historical),/晚更新|晚间改写|无法回溯|其他股票/);
+  const times = [now, now+10, now+1];
+  await assert.rejects(loadEvents('key',code,date,captured,get,()=>times.shift() ?? now+100),/时钟变化/);
 });
 
 test('日期切换、无效配置、密钥或额度错误不会留下伪造的空快照',async () => {
@@ -82,6 +101,8 @@ test('事件单独存档，合并并发，同一版本手动生成，原记录�
   t.after(()=>rm(dir,{recursive:true,force:true}));
   const files = localFiles(dir);
   await files.save('snap-'+id,snapshot);
+  const prior = {id:'first',date,generated:captured,snapshotId:id,prompt:'v1',model:'mock',findings:[]};
+  await files.save('report-'+id+'-first',prior);
   let loads=0, models=0;
   const service = briefService(files,async <T>(name:string,p?:Record<string,string>)=>{
     assert.equal(name,'close/events');
@@ -114,7 +135,7 @@ test('事件单独存档，合并并发，同一版本手动生成，原记录�
   assert.equal(models,1);
   assert.equal(report.reports.length,1);
   assert.deepEqual((await service.view(p)).snapshot,snapshot);
-  assert.equal((await service.view(p)).reports.length,0);
+  assert.deepEqual((await service.view(p)).reports,[prior]);
   const refreshed = await service.events(new URLSearchParams({id:a.snapshot.id,code}));
   assert.equal(refreshed.snapshot.id,a.snapshot.id);
   assert.equal(refreshed.reports.length,1);

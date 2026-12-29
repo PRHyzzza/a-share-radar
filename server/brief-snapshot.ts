@@ -20,12 +20,13 @@ const rate = (n: number | null) => fixed(n === null ? null : 100 * n, '%');
 const time = (n: number) => new Date(n + 28800000).toISOString().slice(0, 19).replace('T', ' ');
 const rules = 'close-v3';
 
-export async function buildSnapshot(read: ReadSource, clock = Date.now): Promise<CloseSnapshot> {
+export async function buildSnapshot(read: ReadSource, clock = Date.now, target?: string): Promise<CloseSnapshot> {
   // Only the trading calendar in loadStyles defines the target day. Never roll back to a more complete day.
-  const session = shDate(windowAt(clock()).end);
+  const started = clock();
+  const session = shDate(windowAt(started).end);
   const styles = await read<StyleData>('styles');
   const t = styles.dates.length - 1, date = styles.dates[t];
-  if (!date || !validDate(date) || date > session)
+  if (!date || !validDate(date) || date > session || (target && (date !== target || date !== shDate(clock()))))
     throw Error('最近交易日尚未收盘或日期无效。');
   const evidence: Evidence[] = [], watches: Watch[] = [], warnings: string[] = [];
   const styleGaps: NonNullable<CloseSnapshot['styleGaps']> = [];
@@ -67,7 +68,8 @@ export async function buildSnapshot(read: ReadSource, clock = Date.now): Promise
       add('D' + i, 'risk', name, '短中期分歧', '近 5 日' + leader + '，近 20 日' + (mid > 0 ? left : right) +
         '占优。短期领先尚未得到中期确认。', '风格指数日线 · ' + id);
   }
-  if (!evidence.length) throw Error('最近收盘日风格日线缺失，请稍后重试。');
+  if (!evidence.length || (target && styleGaps.every(g=>g.short === null)))
+    throw Error('最近收盘日风格日线缺失，请稍后重试。');
 
   const today = date === shDate(clock());
   const mood = today ? await optional<SentimentPayload>('sentiment') :
@@ -168,7 +170,7 @@ export async function buildSnapshot(read: ReadSource, clock = Date.now): Promise
   }
   if (warnings.length) add('R3', 'risk', '数据完整性', warnings.length + ' 项提示', '缺失或口径冲突会限制判断，详见快照提示。', '本地校验');
   const captured = clock();
-  if (shDate(windowAt(captured).end) !== session || (today && shDate(captured) !== date))
+  if (captured < started || shDate(windowAt(captured).end) !== session || (today && shDate(captured) !== date))
     throw Error('同步期间收盘窗口已切换，请重新同步。');
   const body = {date, rules, evidence, warnings, watches, cycle, styleGaps, themes};
   // The API can change its ready timestamp on every read of identical historical observations.

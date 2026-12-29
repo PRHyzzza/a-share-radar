@@ -16,6 +16,41 @@
 .bf-tools{margin-bottom:16px}
 .bf-tools .bf-actions{margin-bottom:10px}
 .bf-tools p{font-size:13px}
+.brief .bf-auto{padding:13px 20px;margin-bottom:16px;font-size:13px}
+.bf-auto summary{font-weight:600}
+.bf-auto summary span{color:#576a85;font-weight:400;margin-left:12px}
+.bf-auto summary .bf-enabled{color:#116a53}
+.bf-auto p,.bf-auto .bf-actions{margin-top:8px}
+.bf-auto .bf-actions{gap:10px 20px}
+.bf-auto .bf-toggle{padding:7px 12px;border-radius:8px;color:var(--blue);background:#ebf2ff;font-weight:600}
+.bv{display:grid;gap:16px;grid-template-columns:minmax(0,1fr)}
+.bv .bf-actions{justify-content:space-between;margin-bottom:6px}
+.bv-action{padding:8px 14px;background:#ebf2ff;color:var(--blue);font-weight:600;border-radius:8px}
+.bv p,.bv details,.bv-models{font-size:13px}
+.bv p,.bv details{margin-top:8px}
+.bv summary{width:fit-content;font-weight:500}
+.bv-models,.bv-models label{display:flex;align-items:center;gap:6px;min-width:0;overflow-wrap:anywhere}
+.bv-models{gap:8px 20px;flex-wrap:wrap;margin-top:12px}
+.bv-models input{margin:0;accent-color:var(--blue)}
+.bv-metrics{display:grid;grid-template-columns:repeat(4,1fr);margin:14px 0 10px;padding:16px 0;border-radius:10px;background:#f5f8fe}
+.bv-metrics div{color:#576a85;font-size:13px;padding-left:20px}
+.bv-metrics div+div{border-left:1px solid #dce5f4}
+.bv-metrics strong{display:block;font-size:22px;color:#234781;font-weight:600}
+.bv-scroll{overflow:auto;margin:12px 0}
+.bv table{font-size:13px}
+.bv :is(th,td){padding:10px 12px}
+.bv td strong{color:#234fcf}
+.bv small{font-size:12px}
+.bv-rows{max-height:320px}
+.bv-rows th{position:sticky;top:0}
+@media(max-width:650px){
+  .bv-metrics{grid-template-columns:repeat(2,1fr);row-gap:10px}
+  .bv-metrics div:nth-child(3){border-left:none}
+  .bv-metrics div{padding-left:12px}
+  .bv :is(th,td){padding:9px 8px}
+  .bv-scroll :is(th,td):first-child{position:sticky;left:0;background:#f7f9fc;max-width:124px;white-space:normal;overflow-wrap:anywhere}
+  .bv-rows th:first-child{z-index:1}
+}
 .bf-events{margin-bottom:16px;overflow-wrap:anywhere}
 .bf-events .bf-actions{margin-bottom:9px}
 .bf-events .bf-actions h2{margin-right:6px}

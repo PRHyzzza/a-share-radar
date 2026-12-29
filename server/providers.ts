@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto';
+import {AsyncLocalStorage} from 'node:async_hooks';
 import * as R from '../src/shared/rotation.ts';
 import {cleanTurnover} from '../src/shared/volume.ts';
 import type {MarketData, RawSeries, RawTurnovers} from '../src/shared/types.ts';
@@ -15,6 +16,10 @@ export function windowAt(now: number): {start: number; end: number} {
 }
 
 export type GetJson = (url: string, headers: Record<string, string>, signal: AbortSignal) => Promise<any>;
+
+// Only the local scheduled job installs a guard. Cache hits are free and each
+// transport attempt (including the existing rate-limit retry) is charged once.
+export const marketBudget = new AsyncLocalStorage<() => Promise<void>>();
 
 const RETRY_DELAY_MS = 300;
 const CALENDAR_PATH = 'a-share/calendar/trading-days';
@@ -172,6 +177,8 @@ export async function fuyaoData(key: string, path: string, params: Record<string
   const url = 'https://fuyao.aicubes.cn/api/' + path + (query ? '?' + query : '');
   for (let attempt = 0; ; attempt++) {
     let body: any;
+    const reserve = marketBudget.getStore();
+    if (reserve) await reserve();
     try {
       body = await get(url, {'X-api-key': key}, signal);
     } catch (error) {

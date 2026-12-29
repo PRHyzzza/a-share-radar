@@ -10,6 +10,7 @@ import {readCliModel, readConfig, readModelKey} from '../../server/config.ts';
 import {localFiles} from '../../server/close-store.ts';
 import {deepseekBase, openaiBase} from '../../src/shared/access.ts';
 import {stylePairs} from '../../src/shared/style-data.ts';
+import {baseCode, sectors} from '../../src/shared/rotation.ts';
 
 const deploy = {bases:[deepseekBase,openaiBase]};
 const id = 'a'.repeat(32);
@@ -17,10 +18,33 @@ const http = globalThis.fetch;
 const ai = 'test-ai-only', market = 'test-market-only';
 const archive = {id,date:'2026-01-05',captured:123,privateNote:'owner-only',warnings:[],watches:[],
   evidence:[{id:'S1',area:'style',label:'风格',value:'样例',detail:'测试',source:'示例'}]};
+
+test('ETF 统计限定个人存档，只读查看不触发行情，日历异常保留上次结果',async t=>{
+  const dates=Array.from({length:45},(_,i)=>new Date(Date.UTC(2025,0,1+i)).toISOString().slice(0,10));
+  const code=Object.keys(sectors)[0], prices=Array(45).fill(100);
+  prices[15]=80; prices[20]=90;
+  let calls=0;
+  const {browser}=await setup(t,new Map([['fuyao',()=>({dates,expectedDate:dates.at(-1),
+    calendarVerified:++calls===1, prices:{[baseCode]:Array(45).fill(100),[code]:prices}})]]));
+  const a=browser(),b=browser();
+  await a.save({marketKey:market});
+  await b.save({marketKey:'other-market'});
+  assert.equal((await a.post('brief/study?asOf=2030-01-01')).status,400);
+  assert.equal(calls,0);
+  const study=await (await a.post('brief/study')).json();
+  assert.equal(study.events[0].code,code);
+  assert.equal(study.stats[0].median,0);
+  assert.deepEqual(await (await b.post('brief/history')).json(),{samples:[],study:null});
+  await a.save({marketKey:'rotated'});
+  assert.equal((await a.post('brief/study')).status,502);
+  await a.save({marketKey:null});
+  assert.deepEqual((await (await a.post('brief/history')).json()).study,study);
+  assert.equal(calls,2);
+});
 async function setup(t:TestContext, loaders?:Loaders, origin?:string) {
   const dir = await mkdtemp(join(tmpdir(),'byok-'));
   await localFiles(dir).save('snap-'+id,archive);
-  const app = createServer(loaders,{storeDir:dir,deployment:{...deploy,origin},
+  const app = createServer(loaders,{storeDir:dir,deployment:{...deploy,origin},autoClose:true,
     model:{models:['server-personal'],run:async()=>{throw Error('unexpected private model');}}});
   app.listen(0,'127.0.0.1');
   await once(app,'listening');
@@ -78,7 +102,7 @@ test('public requests without credentials never reach paid routes, the local arc
   for (const path of ['radar','radar/metrics','radar/concepts','radar/rotation','styles','industry',
     'industry/detail','industry/archive','sentiment','sentiment/feedback','sentiment/ladder','sentiment/pools',
     'sentiment/history','fuyao','brief/snapshot','brief/check?id='+id,'brief/view?id='+id,'brief/generate',
-    'brief/events?id='+id+'&code=600001.SH'])
+    'brief/events?id='+id+'&code=600001.SH','brief/history','brief/verify','brief/study'])
     assert.equal((await a.post(path)).status,403,path);
   assert.equal((await a.post('close/board')).status,404);
   assert.equal((await a.post('access/save',{marketKey:market},{origin:'https://other.example'})).status,403);
@@ -99,6 +123,10 @@ test('independent caches, credential rotation and revocation also apply to direc
   assert.notEqual(first.scope,second.scope);
   assert.equal(first.ai,false);
   assert.equal((await a.post('brief/generate')).status,403);
+  assert.equal((await a.post('brief/auto?enabled=1')).status,404);
+  assert.equal((await a.post('brief/scheduledSnapshot')).status,404);
+  assert.equal((await a.post('close/calendar')).status,404);
+  assert.equal((await (await a.post('brief/index')).json()).autoClose,undefined);
   assert.equal(await (await a.post('styles')).json(),1);
   assert.equal(await (await a.post('styles')).json(),1);
   assert.equal(await (await b.post('styles')).json(),2);
@@ -205,7 +233,7 @@ test('public snapshot, report and history are private, compatible model receives
     const body=JSON.parse(String(init.body));
     assert.equal(body.model,'demo-model');
     assert.ok(!body.thinking && !String(init.body).includes(market));
-    const content=JSON.stringify({findings:[{area:'style',text:'对照样本',refs:['S1']},
+    const content=JSON.stringify({findings:[{area:'style',text:'对照样本',refs:['S1'],calls:{S1:'continue',S2:'break',S3:'skip'}},
       {area:'risk',text:'存在缺失项',refs:['R3']}]});
     return Response.json({choices:[{message:{content}}]});
   });
@@ -233,10 +261,19 @@ test('public snapshot, report and history are private, compatible model receives
   assert.equal(remote.mock.callCount(),1);
   assert.deepEqual((await (await b.post('brief/index')).json()).history,[]);
   assert.notEqual((await b.post('brief/view?id='+sid)).status,200);
+  assert.deepEqual(await (await b.post('brief/history')).json(),{samples:[],study:null});
+  assert.equal((await a.post('brief/history?date=2026-01-05')).status,400);
   const cleared=await a.save({marketKey:null,aiKey:null});
   assert.equal(cleared.expires,null);
   assert.equal((await a.post(eventView)).status,200);
   assert.equal((await a.post(events)).status,403);
+  assert.equal((await a.post('brief/verify')).status,403);
+  assert.equal((await a.post('brief/study')).status,403);
+  const history=await (await a.post('brief/history')).json();
+  assert.equal(history.samples.length,3);
+  assert.equal(history.samples[0].id,sid);
+  assert.equal(history.samples[0].calls[0].model,index.models[0]);
+  assert.ok(!JSON.stringify(history).includes('事件测试'));
   assert.equal((await a.post('brief/view?id='+sid)).status,200);
   assert.equal((await a.post(generate(index.models[0]))).status,403);
   for(const file of await readdir(dir,{recursive:true})) if(file.endsWith('.json')){

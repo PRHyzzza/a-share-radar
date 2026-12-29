@@ -6,7 +6,11 @@ import {Modal} from '../components/Modal.tsx';
 import {BriefCycle} from '../components/BriefCycle.tsx';
 import {BriefThemes} from '../components/BriefThemes.tsx';
 import {BriefEvents, stamp} from '../components/BriefEvents.tsx';
-import {areas, type BriefIndex, type BriefView, type Area} from '../shared/brief.ts';
+import {areas, callNames, type AutoCloseStatus, type BriefIndex, type BriefView, type Area} from '../shared/brief.ts';
+import {BriefAutoClose} from '../components/BriefAutoClose.tsx';
+import {BriefVerification} from '../components/BriefVerification.tsx';
+import type {Verification} from '../shared/verification.ts';
+import type {RotationStudy} from '../shared/rotation-study.ts';
 
 const sections = Object.keys(areas) as Area[];
 const channel = (m: string) => m.startsWith('https://') ? m.slice(8) :
@@ -26,6 +30,8 @@ export function BriefPage() {
   const online = access.mode === 'public' ? access : null;
   const [index, setIndex] = useState<BriefIndex>({models: [], history: []});
   const [view, setView] = useState<BriefView>();
+  const [history, setHistory] = useState<Verification>();
+  const [reviewNote, setReviewNote] = useState('');
   const [version, setVersion] = useState('');
   const [model, setModel] = useState('');
   const [busy, setBusy] = useState('index');
@@ -35,6 +41,7 @@ export function BriefPage() {
   const snap = view?.snapshot, reports = view?.reports ?? [], check = view?.check;
   const report = reports.find(r => r.id === version) ?? reports[0];
   const existing = reports.find(r => r.model === model);
+  const calls = report?.findings.find(f => f.area === 'style')?.calls;
   const working = !!busy;
   useEffect(() => {
     const ctrl = new AbortController();
@@ -53,18 +60,64 @@ export function BriefPage() {
     return () => ctrl.abort();
   }, []);
 
-  async function run(path: 'view' | 'snapshot' | 'generate' | 'check' | 'events', id = snap?.id ?? '', again = false, code = '') {
+  async function schedule(enabled?:boolean) {
+    if (working || online) return;
+    setError('');
+    setBusy('schedule');
+    try {
+      if (enabled === undefined) {
+        const updated = await query<BriefIndex>('index');
+        setIndex(updated);
+        if (!snap && updated.history.length)
+          setView(await query<BriefView>('view',{id:updated.history[0].id}));
+      } else {
+        const autoClose = await query<AutoCloseStatus>('auto',{enabled:enabled ? '1' : '0'});
+        setIndex(prev=>({...prev,autoClose}));
+      }
+    } catch (e) { setError(message(e)); }
+    finally { setBusy(''); }
+  }
+
+  async function review(path:'history' | 'verify' | 'study') {
+    if (working) return;
+    setError('');
+    setReviewNote('');
+    setBusy(path);
+    try {
+      if (path === 'study') {
+        const study = await query<RotationStudy>(path);
+        setHistory(prev=>prev && {...prev,study});
+        setReviewNote('ETF 统计已更新至 ' + study.end + '，共 ' + study.events.length + ' 次进入。');
+      } else {
+        const data = await query<Verification>(path);
+        setHistory(data);
+        if (path === 'verify') {
+          const remaining = data.samples.filter(s=>s.actual === null).length;
+          setReviewNote('补验完成，已有 ' + (data.samples.length - remaining) + ' 条风格结果。' +
+            (remaining ? '仍有 ' + remaining + ' 条因未收盘、缺价、逾时或日历窗口不足而无法核验。' : ''));
+          if (snap) setView(await query<BriefView>('view',{id:snap.id}));
+          setCheckNote('');
+        }
+      }
+    } catch (e) { setError(message(e)); }
+    finally { setBusy(''); }
+  }
+
+  async function run(path: 'view' | 'snapshot' | 'generate' | 'check' | 'events', id = snap?.id ?? '',
+    options: {again?:boolean; code?:string; reportId?:string} = {}) {
     if (working) return;
     setError('');
     setCheckNote('');
     setBusy(path);
     try {
       const data = await query<BriefView>(path, path === 'snapshot' ? undefined : path === 'generate'
-        ? {id, model, again: again ? '1' : '0'} : path === 'events' ? {id, code} : {id});
+        ? {id, model, again: options.again ? '1' : '0'} : path === 'events' ? {id, code:options.code!} : {id});
       setView(data);
+      setHistory(undefined);
       if (path === 'generate') setVersion(data.reports.find(r => r.model === model)?.id ?? '');
-      else if (path !== 'check') setVersion('');
-      if (path === 'snapshot' || path === 'events') {
+      else if (path !== 'check') setVersion(options.reportId ?? '');
+      if (path === 'snapshot' || path === 'events' ||
+          (path === 'view' && index.autoClose?.last?.snapshotId === id && !index.history.some(s=>s.id===id))) {
         const updated = await query<BriefIndex>('index');
         setIndex(updated);
         if (!updated.models.includes(model)) setModel(updated.models[0] ?? '');
@@ -86,25 +139,36 @@ export function BriefPage() {
     </TopBar>
     <main className="wrap brief">
       <section className="headline">
-        <div><h1>收盘研判</h1><p>{snap ? '交易日 ' + snap.date + '　·　保存于 ' + stamp(snap.captured) + ' 北京时间' : '从最近一个已收盘的交易日开始复盘'}</p></div>
+        <div><h1>{history ? '历史验证与模型比较' : '收盘研判'}</h1><p>{history ? '按存档统计 · 仅手动更新行情，不调用模型' : snap ? '交易日 ' + snap.date + '　·　保存于 ' + stamp(snap.captured) + ' 北京时间' : '从最近一个已收盘的交易日开始复盘'}</p></div>
         <div className="bf-actions">
+          <button className="inline" disabled={working || (!!online && !online.scope)}
+            onClick={()=>{if (history) {setHistory(undefined); setError('');} else void review('history');}}>
+            {history ? '返回收盘研判' : '历史验证与模型比较'}</button>
+          {!history && <>
           {!!index.history.length && <select aria-label="历史快照" value={snap?.id ?? ''} disabled={working} onChange={e => void run('view', e.target.value)}>
             {index.history.map(s => <option key={s.id} value={s.id}>{s.date} · {s.stock ? s.stock + ' · ' : ''}{stamp(s.captured).slice(11)} · {s.id.slice(0, 6)}</option>)}
           </select>}
           <button className="primary" disabled={working || online?.market === false} onClick={() => void run('snapshot')}><Icon name="download"/>同步收盘快照</button>
+          </>}
         </div>
       </section>
       {error && <p className="bf-notice" role="alert">{error}{snap && ' 当前仍显示已保存的记录。'}</p>}
       {working && <p className="bf-notice bf-info" role="status">{{snapshot: '正在核对收盘行情并补取周期统计，首次同步可能需要约一分钟…', generate: '正在生成研判并逐条校验证据…',
+        history:'正在读取历史存档…',verify:'正在核验各交易日的风格方向…',study:'正在计算行业 ETF 超额收益分布…',schedule:'正在更新归档状态…',
         events: '正在核对事件来源和发布时间…', check: '正在核对下一交易日收盘价…', index: '正在读取存档…', view: '正在读取快照…'}[busy]}</p>}
-      {!snap && !working && <section className="card bf-empty">
+      {history && reviewNote && !working && <p role="status" className="bf-notice bf-info">{reviewNote}</p>}
+      {history && <BriefVerification data={history} busy={working} market={online?.market !== false}
+        onUpdate={review} onOpen={(id,reportId)=>void run('view',id,{reportId})}/>}
+      {!history && !online && index.autoClose && <BriefAutoClose state={index.autoClose} busy={working}
+        onChange={schedule} onOpen={id=>void run('view',id)}/>}
+      {!history && !snap && !working && <section className="card bf-empty">
         <h2>先看收盘数据，再决定是否生成研判</h2>
         <p>同步会在{online ? '个人存档中' : '本机'}保存收盘快照和近 30 个交易日的周期候选。首次最多额外查询 30 日涨停统计，消耗同花顺额度。</p>
         <p>主线跟踪最多 6 组题材，按需查询概念日线和当日成分。连续两个交易日有同一概念的收盘雷达记录后，才会判断阶段。</p>
         <p>只有点击生成按钮才会调用模型。</p>
         <div>{sections.map((a, i) => <div key={a}><b>0{i + 1}</b>{areas[a]}</div>)}</div>
       </section>}
-      {snap && <>
+      {!history && snap && <>
         <section className="card bf-tools">
           <div className="bf-actions">
             <select aria-label="模型渠道" value={model} disabled={working || !index.models.length} onChange={e => setModel(e.target.value)}>
@@ -112,13 +176,14 @@ export function BriefPage() {
               {index.models.map(m => <option key={m} value={m}>{channel(m)}</option>)}
             </select>
             {existing && report?.id !== existing.id && <button className="inline" onClick={() => setVersion(existing.id)}>查看此模型已有研判</button>}
-            <button className="primary" disabled={working || !model} onClick={() => void run('generate', snap.id, !!existing)}>
+            <button className="primary" disabled={working || !model} onClick={() => void run('generate', snap.id, {again:!!existing})}>
               {existing ? '重新生成并保留旧版' : '生成 AI 研判'}</button>
             {!!reports.length && <select aria-label="研判版本" value={report.id} disabled={working} onChange={e => setVersion(e.target.value)}>
               {reports.map((r, i) => <option key={r.id} value={r.id}>第 {reports.length - i} 版 · {stamp(r.generated)}</option>)}
             </select>}
           </div>
           <p>生成会将日期、指标摘要{snap.events && '、个股代码及事件摘要'}和缺失提示发送给所选模型，可能产生费用。解读仅供复盘，需核对原始证据。</p>
+          {!snap.events && !!snap.watches.length && <p>同时记录模型对次日风格是否延续的判断。历史比较只用每日首份有方向的原快照和各模型首版 v5 判断，须在下一交易日 09:15 前保存。</p>}
           <p>快照 {snap.id.slice(0, 8)} · 规则 {snap.rules} · {report ? channel(report.model) + ' · ' + report.prompt : '仅展示本地指标'}</p>
         </section>
         {!!snap.warnings.length && <details className="bf-notice" open>
@@ -126,7 +191,7 @@ export function BriefPage() {
         </details>}
         <BriefEvents key={'events-' + snap.id} snap={snap} busy={working} canQuery={online?.market !== false}
           finding={report?.findings.find(f => f.area === 'events')}
-          onQuery={code => void run('events', snap.id, false, code)} onOriginal={id => void run('view', id)}/>
+          onQuery={code => void run('events', snap.id, {code})} onOriginal={id => void run('view', id)}/>
         <BriefCycle key={snap.id} snap={snap}/>
         <BriefThemes key={'themes-' + snap.id} snap={snap}/>
         <div className="bf-layout">
@@ -150,6 +215,7 @@ export function BriefPage() {
             {snap.watches.map((watch, i) => {
               const result = check?.results[i];
               return <div key={watch.evidence}><a href={'#e-' + watch.evidence}>{watch.label}</a>
+                {calls?.[watch.evidence] && <p>本版模型判断 · {callNames[calls[watch.evidence]]}</p>}
                 <p>{!result ? '待验证' : result.met === null ? '数据不足' : (result.met ? '已满足' : '未满足') + ' · ' + result.gap?.toFixed(2) + ' 个百分点'}</p></div>;
             })}
             {!!snap.watches.length && (!check || check.results.some(r => r.met === null)) &&

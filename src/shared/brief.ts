@@ -42,10 +42,13 @@ export interface CloseSnapshot {
   themes?: ThemeReview;
   events?: EventReview;
 }
+export const callNames = {continue:'延续', break:'未延续', skip:'不判断'};
+export type StyleCall = keyof typeof callNames;
 export interface Finding {
   area: Area;
   text: string;
   refs: string[];
+  calls?: Record<string, StyleCall>;
 }
 export interface Report {
   id: string;
@@ -70,4 +73,19 @@ export interface BriefView {
 export interface BriefIndex {
   models: string[];
   history: {id: string; date: string; captured: number; stock?: string}[];
+  autoClose?: AutoCloseStatus;
+}
+export interface CloseAttempt {
+  date: string;
+  attempts: number;
+  updated: number;
+  phase: 'running' | 'retry' | 'saved' | 'manual' | 'skipped' | 'failed';
+}
+export interface AutoCloseStatus {
+  enabled: boolean;
+  available: boolean;
+  running: boolean;
+  next: number | null;
+  limit: number;
+  last: (CloseAttempt & {used:number; note:string; snapshotId?:string}) | null;
 }
